@@ -17,6 +17,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import product
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -252,105 +253,10 @@ def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
     return result
 
 
-def _gpu_busy(timeout_seconds: float = 5.0) -> bool:
-    query = subprocess.run(
-        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
-        text=True, capture_output=True, check=True, timeout=timeout_seconds,
-    )
-    return bool(query.stdout.strip())
-
-
-def _training_device(training: dict, options: dict, deadline: float, stopped,
-                     update, receipt_path: Path, identity: dict) -> dict:
-    """Choose a device without touching another process; preserve queue time on resume."""
-    requested = training.get("training", {}).get("device", "cuda")
-    if requested not in {"cpu", "cuda"}:
-        raise ValueError("Campaign training device must be cpu or cuda")
-    wait_seconds = options.get("gpu_wait_timeout_seconds")
-    if wait_seconds is not None:
-        wait_seconds = float(wait_seconds)
-        if not math.isfinite(wait_seconds) or wait_seconds < 0:
-            raise ValueError("gpu_wait_timeout_seconds must be finite and nonnegative")
-    fallback = options.get("cpu_fallback", False)
-    if not isinstance(fallback, bool) or (fallback and wait_seconds is None):
-        raise ValueError("cpu_fallback must be boolean and requires gpu_wait_timeout_seconds")
-    threads = options.get("cpu_threads", 4)
-    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
-        raise ValueError("cpu_threads must be a positive integer")
-    if not math.isfinite(deadline):
-        raise ValueError("Training deadline must be finite")
-    identity = dict(identity, requested_device=requested)
-    if receipt_path.exists():
-        state = json.loads(receipt_path.read_text())
-        if state["identity"] != identity:
-            raise RuntimeError("Training execution provenance changed")
-        started = float(state["gpu_wait_started_epoch"])
-        if not math.isfinite(started) or not math.isfinite(float(state["deadline_epoch"])):
-            raise ValueError("Saved training queue timestamps must be finite")
-        deadline = min(deadline, state["deadline_epoch"])
-    else:
-        started = time.time()
-        state = {"identity": identity, "requested_device": requested, "actual_device": None,
-                 "fallback_reason": None, "gpu_wait_started_epoch": started}
-    wait_deadline = min(deadline, started + wait_seconds) if wait_seconds is not None else deadline
-    state.update(deadline_epoch=deadline, gpu_wait_deadline_epoch=wait_deadline,
-                 gpu_wait_timeout_seconds=wait_seconds, cpu_fallback_enabled=fallback)
-
-    def save(stage, **extra):
-        if stage != "training_pending":
-            state.pop("stop_reason", None)
-        state.update(stage=stage, updated_utc=datetime.now(timezone.utc).isoformat(), **extra)
-        atomic_json(receipt_path, state)
-        update(stage, requested_device=requested, actual_device=state.get("actual_device"),
-               fallback_reason=state.get("fallback_reason"), cpu_threads=state.get("cpu_threads"),
-               training_execution=str(receipt_path),
-               **({"stop_reason": state["stop_reason"]} if stage == "training_pending" else {}))
-
-    def select(device, reason=None):
-        save("training_device_selected", actual_device=device, fallback_reason=reason,
-             cpu_threads=threads if device == "cpu" else None,
-             actual_precision="float32" if device == "cpu" else training.get("training", {}).get("precision", "bfloat16"),
-             gpu_wait_elapsed_seconds=max(0., time.time() - started))
-        return state
-
-    while True:
-        if stopped() or time.time() >= deadline:
-            save("training_pending", stop_reason="stop_requested_or_budget_expired")
-            return state
-        if requested == "cpu":
-            return select("cpu")
-        if state.get("actual_device") == "cpu":
-            return select("cpu", state["fallback_reason"])
-        if time.time() >= wait_deadline:
-            if fallback:
-                return select("cpu", "gpu_wait_timeout")
-            save("training_pending", stop_reason="gpu_wait_timeout")
-            return state
-        remaining = min(deadline, wait_deadline) - time.time()
-        if remaining <= 0:
-            continue
-        # Persist the first queue start before a potentially interrupted query.
-        save("waiting_for_gpu", gpu_wait_elapsed_seconds=max(0., time.time() - started))
-        try:
-            busy = _gpu_busy(timeout_seconds=min(5.0, remaining))
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as error:
-            state["gpu_query_error"] = repr(error)
-            save("waiting_for_gpu", gpu_wait_elapsed_seconds=max(0., time.time() - started))
-            if not fallback:
-                raise
-            busy = True  # An unknown GPU state never authorizes a CUDA launch.
-        if stopped() or time.time() >= deadline:
-            save("training_pending", stop_reason="stop_requested_or_budget_expired")
-            return state
-        if not busy:
-            return select("cuda")
-        next_poll = min(time.time() + 30, deadline, wait_deadline)
-        while not stopped() and time.time() < next_poll:
-            time.sleep(max(0., min(1., next_poll - time.time())))
-
-
 def run_campaign(config_path: str, training_config: str | None = None,
-                 deadline_epoch: float | None = None) -> dict:
+                 deadline_epoch: float | None = None,
+                 stopped: Callable[[], bool] | None = None) -> dict:
+    """Standalone runs stop on SIGTERM/SIGINT; an embedding driver passes `stopped` instead."""
     cfg = load_config(config_path)
     paths = ensure_project_dirs(cfg)
     options = cfg.get("campaign", {})
@@ -358,7 +264,10 @@ def run_campaign(config_path: str, training_config: str | None = None,
     plan_path = paths["root"] / "campaign_plan.json"
     lock_path = paths["root"] / ".campaign.lock"
     status = {"stage": "initializing", "pid": os.getpid()}
-    stop_requested = False
+    signalled = False
+
+    def stop_requested() -> bool:
+        return signalled or (stopped is not None and stopped())
 
     def update(stage: str, **extra):
         status.update(stage=stage, updated_utc=datetime.now(timezone.utc).isoformat(), **extra)
@@ -366,8 +275,8 @@ def run_campaign(config_path: str, training_config: str | None = None,
         print(json.dumps(status, allow_nan=False), flush=True)
 
     def stop(signum, _frame):
-        nonlocal stop_requested
-        stop_requested = True
+        nonlocal signalled
+        signalled = True
 
     # The kernel releases flock when its owner dies, so stale or empty lock files never block.
     lock_stream = lock_path.open("a+")
@@ -379,7 +288,8 @@ def run_campaign(config_path: str, training_config: str | None = None,
     lock_stream.truncate(0)
     lock_stream.write(str(os.getpid()))
     lock_stream.flush()
-    previous_handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    previous_handlers = {} if stopped is not None else {
+        sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         if os.environ.get("WM_PROJECT_VERSION") != "v2512":
             raise RuntimeError("Source scripts/environment.sh for the pinned OpenCFD toolchain")
@@ -442,7 +352,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
             pending = (frame.airfoil_id == airfoil_id) & frame.status.isin(["planned", "case_created", "running", "complete"])
             if not pending.any():
                 continue
-            if stop_requested or time.time() >= cfd_deadline:
+            if stop_requested() or time.time() >= cfd_deadline:
                 break
             try:
                 build_meshes(cfg, execute=True, airfoil_ids={airfoil_id},
@@ -472,7 +382,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
         update("running_cfd", accepted_cases=completed, failed_cases=failures)
         with ThreadPoolExecutor(max_workers=jobs) as executor:
             while in_flight or not exhausted:
-                while len(in_flight) < jobs and not exhausted and not stop_requested:
+                while len(in_flight) < jobs and not exhausted and not stop_requested():
                     if time.time() >= cfd_deadline:
                         exhausted = True
                         status["stop_reason"] = "cfd_wall_time_budget"
@@ -492,7 +402,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
                     save_manifest(frame, manifest_path)
                     retain = bool(cfg["postprocess"].get("store_raw_openfoam_case", False)) or row["case_id"] in retained
                     in_flight[executor.submit(_case_job, row, cfg, cfd_deadline, retain)] = index
-                if stop_requested:
+                if stop_requested():
                     exhausted = True
                     for session in _owned_sessions():  # running Allrun sessions
                         terminate_session(session, grace_seconds=2)
@@ -504,7 +414,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
                     result = {}
                     try:
                         result = future.result()
-                        if stop_requested and "extraction" not in result:
+                        if stop_requested() and "extraction" not in result:
                             frame.loc[index, "status"] = "case_created"  # stopped, not failed; rerun on resume
                             save_manifest(frame, manifest_path)
                             continue
@@ -543,7 +453,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
                         exhausted = True
                         status["stop_reason"] = "excessive_case_failures"
         atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate))
-        if stop_requested:
+        if stop_requested():
             update("stopped", stop_reason="requested_process_stop")
             return status
         good = frame[frame.status == "extracted"]
@@ -569,37 +479,28 @@ def run_campaign(config_path: str, training_config: str | None = None,
             if Path(training["dataset_dir"]).resolve() != paths["dataset"].resolve():
                 raise RuntimeError("Training config points at a different dataset")
             execution_path = paths["root"] / "training_execution.json"
-            execution = _training_device(training, options, deadline, lambda: stop_requested, update,
-                                         execution_path, {"configuration_sha256": config_hash,
-                                                          "training_sha256": training_hash,
-                                                          "source_sha256": plan["source_sha256"]})
-            if execution["stage"] == "training_pending":
-                return status
             command = [sys.executable, "scripts/train_model.py", "--config", training_config]
-            environment = os.environ.copy()
-            if execution["actual_device"] == "cpu":
-                command.extend(["--device", "cpu"])
-                environment.update(OMP_NUM_THREADS=str(execution["cpu_threads"]),
-                                   MKL_NUM_THREADS=str(execution["cpu_threads"]),
-                                   OPENBLAS_NUM_THREADS=str(execution["cpu_threads"]), CUDA_VISIBLE_DEVICES="")
             checkpoint = Path(training["output_dir"]) / "last.pt"
             if checkpoint.exists():
                 command.extend(["--resume", str(checkpoint)])
-            if stop_requested or time.time() >= deadline:
+            if stop_requested() or time.time() >= deadline:
                 update("training_pending", stop_reason="stop_requested_or_budget_expired")
                 return status
-            execution.update(stage="training", command=command, last_launch_epoch=time.time(),
-                             resume_checkpoint=str(checkpoint) if checkpoint.exists() else None)
+            # The device comes from the training config; train_model.py fails if it is unavailable.
+            execution = {"stage": "training", "command": command, "last_launch_epoch": time.time(),
+                         "device": training.get("training", {}).get("device", "cuda"),
+                         "configuration_sha256": config_hash, "training_sha256": training_hash,
+                         "resume_checkpoint": str(checkpoint) if checkpoint.exists() else None}
             atomic_json(execution_path, execution)
             update("training")
             with (paths["logs"] / "training.log").open("a") as log:
                 process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                           start_new_session=True, env=environment)
+                                           start_new_session=True)
                 execution.update(child_pid=process.pid)
                 atomic_json(execution_path, execution)
                 try:
                     while process.poll() is None:
-                        if stop_requested or time.time() >= deadline:
+                        if stop_requested() or time.time() >= deadline:
                             terminate_session(process.pid)
                             process.wait()
                             execution.update(stage="training_pending", stop_reason="stop_requested_or_budget_expired",

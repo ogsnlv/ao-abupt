@@ -33,8 +33,10 @@ pilot profile and its failed gate. The
 [154,000-cell candidate](work/uav_candidate_154k_domain_pair/workflow.yaml) keeps
 the same physical envelope and acceptance limits, with separate V4 work roots.
 Its optional ninth validation case provides a matched leading-edge grid for
-the enlarged-domain comparison. Preparation is not acceptance. The broader
-example configurations are separate experiments.
+the enlarged-domain comparison. Preparation is not acceptance. The other
+`config/workflow.*.yaml` files are recorded solver experiments. Most are short
+overrides: `base: <file>` names a parent config (relative to the child) that is
+deep-merged underneath, and gates hash the merged result.
 
 | Quantity | UAV pilot |
 | --- | --- |
@@ -64,10 +66,9 @@ U   = Re mu(T) / (rho c)
 Ma  = U / sqrt(gamma R T)
 ```
 
-The configured Mach interval `[0.02, 0.16]` is a consistency guard. Omitting
-`thermodynamic_state.pressure_Pa` retains the older independent-Re/Mach mode,
-which derives atmospheric pressure and rejects values outside its bounds.
-The sampling mode is recorded.
+The configured Mach interval `[0.02, 0.16]` is a consistency guard.
+`thermodynamic_state.pressure_Pa` is required: the workflow always samples at a
+fixed atmosphere, and the sampling mode is recorded.
 
 ## Installation
 
@@ -136,14 +137,11 @@ because failed CFD is excluded. See
 
 ## CFD fidelity and validation
 
-Both solver families target steady RANS with `kOmegaSSTLM` transition modeling:
-
-| Solver family | Executable | Pressure field | Wall-shear field |
-| --- | --- | --- | --- |
-| `compressible_steady_rans` | `rhoSimpleFoam` | Absolute Pa | Dynamic Pa |
-| `incompressible_steady_rans` | `simpleFoam` | Kinematic gauge, m²/s² | Kinematic m²/s² |
-
-The UAV pilot selects the incompressible family, following the installed OpenCFD
+The only solver family is `incompressible_steady_rans`: steady RANS with
+`simpleFoam` and `kOmegaSSTLM` transition modeling (or `kOmegaSST`), with
+kinematic gauge pressure and kinematic wall shear (m²/s²). The earlier
+compressible `rhoSimpleFoam` path was removed; recover it from git history if a
+higher-Mach study needs it. The UAV setup follows the installed OpenCFD
 v2512 `simpleFoam/T3A` transition tutorial. Matched numerical diagnostics support
 classic SIMPLE, pressure/momentum/turbulence relaxation 0.3, unlimited Gauss linear
 gradients, corrected non-orthogonal diffusion, upwind turbulence transport and
@@ -231,20 +229,21 @@ must also be completed and reviewed before invoking this entry point:
 bash scripts/with_environment.sh python scripts/run_pipeline.py \
   --config work/uav_candidate_154k_domain_pair/workflow.yaml \
   --training-config work/uav_candidate_154k_domain_pair/training.yaml \
-  --root work/uav_run_v4 --validation-root work/uav_validation_v4 \
-  --budget-plan work/uav_run/pipeline_plan.json
+  --root work/uav_run_v5 --validation-root work/uav_validation_v5 \
+  --deadline-utc 2026-10-15T00:00:00Z
 ```
 
-It runs validation first and launches the campaign only if
-`work/uav_validation_v4/validation_gate.json` records acceptance for the exact
+It runs validation and then the campaign in one process, under one deadline,
+and launches the campaign only if the validation gate records acceptance for the exact
 configuration and source hashes. `campaign.validation_gate` must point to that
 same file. A prepared plan alone is insufficient. Source/configuration changes
 invalidate the gate and resume identity; use new work roots and revalidate after
 intentional experiment changes. Resume an unchanged run with the same command.
-The `--budget-plan` argument above inherits the first attempt's start and deadline,
-**2026-10-08 13:53:46 UTC**, and verifies the parent plan hash on resume. Omit that
-argument only for a separately authorized new campaign with its own budget.
-The original deadline is retained rather than reset.
+The budget is `campaign.maximum_wall_hours` from the first launch, saved in
+`pipeline_plan.json`; `--deadline-utc` can only shorten it. The original week
+(started 2026-10-01 13:53:46 UTC) ended 2026-10-08 13:53:46 UTC; the deadline
+above is an example. SIGTERM/SIGINT or the deadline stops validation studies,
+running CFD cases (requeued, not failed) and training.
 
 `campaign.training_reserve_hours: 36` stops new CFD submissions 36 hours before
 the shared deadline, leaving that time for device availability and model training.
@@ -266,10 +265,8 @@ remain; validation studies retain raw fields. Joint Re/incidence/Tu coverage
 reports distinguish accepted, failed and unattempted regions. Held-out metrics
 are conditional on CFD acceptance and do not validate unsupported regions.
 
-Before training, the driver waits up to one hour for existing GPU compute jobs
-to finish, then uses four CPU threads if the GPU remains busy or its availability
-cannot be established. It records the actual device, precision, queue time and
-fallback reason in `training_execution.json`. The wait is preserved on resume.
+Training runs on `training.device` from the training config and fails if that
+device is unavailable; `training_execution.json` records the command and device.
 A deadline or stop records `training_pending`; it does not report successful training. Signals and timeouts
 stop processes owned by this pipeline. Checkpoints support training resume at
 completed epoch boundaries. To stop a validated campaign after dataset creation:
@@ -312,8 +309,8 @@ identity must match. See [ab_upt/MODEL_CHANGES.md](ab_upt/MODEL_CHANGES.md).
 | `work/uav_validation_v2/study_plan.json` | Prescribed conditions and criteria |
 | `work/uav_validation_v2/validation_gate.json` | Gate decision and supporting results |
 | `work/uav_validation_v2/<study>/study_result.json` | Individual study receipt |
-| `work/uav_campaign/campaign_status.json` | CFD, packing, GPU wait or training stage |
-| `work/uav_campaign/training_execution.json` | Actual training device, fallback reason and command |
+| `work/uav_campaign/campaign_status.json` | CFD, packing or training stage |
+| `work/uav_campaign/training_execution.json` | Training device and command |
 | `work/uav_campaign/manifests/cases.csv` | Conditions, progress, rejection reasons and sample hashes |
 | `work/uav_campaign/cases/<case_id>/qc.json` | Case acceptance evidence |
 | `work/uav_campaign/results/<case_id>.npz` | Accepted point clouds and targets |

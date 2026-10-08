@@ -232,27 +232,24 @@ def test_case_timeout_stops_its_descendants_and_preserves_unrelated_process(tmp_
         unrelated.wait(timeout=5)
 
 
-def test_stop_request_while_waiting_for_gpu_never_launches_training(campaign_fixture, monkeypatch):
+def test_external_stop_before_training_never_launches_it(campaign_fixture, monkeypatch):
     fixture = campaign_fixture
     training_config = fixture["config_path"].parent / "training.yaml"
     training_config.write_text(json.dumps({"dataset_dir": str(fixture["paths"]["dataset"]),
                                           "output_dir": str(fixture["paths"]["root"] / "training")}))
-
-    def busy_and_stop(**_kwargs):
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)
-        return True
-
-    def unexpected_training(*_args, **_kwargs):
-        pytest.fail("A stop request in the GPU queue launched a training subprocess")
-
-    monkeypatch.setattr(campaign, "_gpu_busy", busy_and_stop)
-    monkeypatch.setattr(campaign.subprocess, "Popen", unexpected_training)
     previous_handler = signal.getsignal(signal.SIGTERM)
-    status = campaign.run_campaign(str(fixture["config_path"]), str(training_config))
+    stop = []
+
+    def pack_then_stop(_cfg):
+        # An embedding driver owns the signals; the campaign must not install its own.
+        assert signal.getsignal(signal.SIGTERM) == previous_handler
+        stop.append(True)
+        return fixture["paths"]["dataset"]
+
+    monkeypatch.setattr(campaign, "pack_dataset", pack_then_stop)
+    monkeypatch.setattr(campaign.subprocess, "Popen", lambda *_a, **_k: pytest.fail("stopped campaign launched training"))
+    status = campaign.run_campaign(str(fixture["config_path"]), str(training_config), stopped=lambda: bool(stop))
     assert status["stage"] == "training_pending"
-    assert signal.getsignal(signal.SIGTERM) == previous_handler
     assert not (fixture["paths"]["root"] / ".campaign.lock").exists()
 
 
@@ -292,11 +289,11 @@ def test_training_reserve_shortens_cfd_only_and_training_uses_overall_deadline(
 
     monkeypatch.setattr(campaign, "_case_job", observed_case_job)
 
-    def gpu_free_in_reserved_window(**_kwargs):
+    def pack_in_reserved_window(_cfg):
         clock[0] = cfd_deadline + 3600
-        return False
+        return fixture["paths"]["dataset"]
 
-    monkeypatch.setattr(campaign, "_gpu_busy", gpu_free_in_reserved_window)
+    monkeypatch.setattr(campaign, "pack_dataset", pack_in_reserved_window)
     monkeypatch.setattr(ab_upt.training, "load_config", lambda _: {
         "dataset_dir": str(fixture["paths"]["dataset"]),
         "output_dir": str(fixture["paths"]["root"] / "training"),
@@ -353,30 +350,12 @@ def test_source_snapshot_includes_golden_openfoam_dictionaries(tmp_path):
             assert hashes[name] == snapshot_hashes[name] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize("requested,fallback,busy,actual", [
-    ("cpu", False, None, "cpu"), ("cuda", True, True, "cpu"), ("cuda", False, False, "cuda"),
-])
-def test_training_command_respects_selected_device_and_records_provenance(
-    campaign_fixture, monkeypatch, requested, fallback, busy, actual,
-):
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_training_launch_records_device_and_provenance(campaign_fixture, monkeypatch, device):
     fixture = campaign_fixture
-    fixture["config"]["campaign"].update(cpu_threads=4, cpu_fallback=fallback)
-    if fallback:
-        fixture["config"]["campaign"]["gpu_wait_timeout_seconds"] = 2
     training_config = fixture["config_path"].parent / "training.yaml"
     training_config.write_text(json.dumps({"dataset_dir": str(fixture["paths"]["dataset"]),
-        "output_dir": str(fixture["paths"]["root"] / "training"), "training": {"device": requested}}))
-    clock = [1000.]
-    monkeypatch.setattr(campaign.time, "time", lambda: clock[0])
-    monkeypatch.setattr(campaign.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    queries = []
-
-    def query(**kwargs):
-        assert requested != "cpu", "Explicit CPU training must never query GPU processes"
-        queries.append(kwargs)
-        return busy
-
-    monkeypatch.setattr(campaign, "_gpu_busy", query)
+        "output_dir": str(fixture["paths"]["root"] / "training"), "training": {"device": device}}))
     launches = []
 
     class CompleteTraining:
@@ -386,96 +365,14 @@ def test_training_command_respects_selected_device_and_records_provenance(
         def poll(self):
             return self.returncode
 
-    monkeypatch.setattr(campaign.subprocess, "Popen", lambda command, **kwargs: launches.append((command, kwargs)) or CompleteTraining())
+    monkeypatch.setattr(campaign.subprocess, "Popen", lambda command, **kwargs: launches.append(command) or CompleteTraining())
     status = campaign.run_campaign(str(fixture["config_path"]), str(training_config))
     assert status["stage"] == "complete"
-    assert status["requested_device"] == requested
-    assert status["actual_device"] == actual
-    command, kwargs = launches[0]
-    if actual == "cpu":
-        assert command[command.index("--device") + 1] == "cpu"
-        assert {key: kwargs["env"][key] for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")} == {
-            "OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "4", "OPENBLAS_NUM_THREADS": "4"}
-        assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == ""
-    else:
-        assert "--device" not in command
+    assert launches[0][-2:] == ["--config", str(training_config)]
     receipt = json.loads((fixture["paths"]["root"] / "training_execution.json").read_text())
-    assert receipt["identity"]["training_sha256"] == hashlib.sha256(training_config.read_bytes()).hexdigest()
-    assert receipt["identity"]["source_sha256"] == fixture["source_hashes"]
-    assert receipt["fallback_reason"] == ("gpu_wait_timeout" if fallback else None)
+    assert receipt["device"] == device
+    assert receipt["training_sha256"] == hashlib.sha256(training_config.read_bytes()).hexdigest()
     assert receipt["stage"] == "complete"
-    assert clock[0] == (1002. if fallback else 1000.)
-
-
-def test_gpu_query_timeout_is_bounded_and_cannot_authorize_cuda(tmp_path, monkeypatch):
-    clock = [1000.]
-    monkeypatch.setattr(campaign.time, "time", lambda: clock[0])
-    monkeypatch.setattr(campaign.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    timeouts = []
-
-    def timed_out(command, **kwargs):
-        assert json.loads((tmp_path / "execution.json").read_text())["gpu_wait_started_epoch"] == 1000.
-        timeouts.append(kwargs["timeout"])
-        clock[0] += kwargs["timeout"]
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    monkeypatch.setattr(campaign.subprocess, "run", timed_out)
-    result = campaign._training_device({}, {"cpu_fallback": True, "gpu_wait_timeout_seconds": 3},
-                                       2000., lambda: False, lambda *_args, **_kwargs: None,
-                                       tmp_path / "execution.json", {})
-    assert timeouts == [3.]
-    assert result["actual_device"] == "cpu"
-    assert result["fallback_reason"] == "gpu_wait_timeout"
-    assert "TimeoutExpired" in result["gpu_query_error"]
-
-
-def test_resumed_gpu_queue_keeps_first_wait_deadline(tmp_path, monkeypatch):
-    clock = [1000.]
-    monkeypatch.setattr(campaign.time, "time", lambda: clock[0])
-    monkeypatch.setattr(campaign.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    monkeypatch.setattr(campaign, "_gpu_busy", lambda **kwargs: True)
-    options = {"cpu_fallback": True, "gpu_wait_timeout_seconds": 5}
-    path = tmp_path / "execution.json"
-    first = campaign._training_device({}, options, 2000., lambda: clock[0] >= 1002.,
-                                     lambda *_args, **_kwargs: None, path, {"source": "same"})
-    assert first["stage"] == "training_pending"
-    assert first["actual_device"] is None
-    clock[0] = 1004.
-    second = campaign._training_device({}, options, 2000., lambda: False,
-                                      lambda *_args, **_kwargs: None, path, {"source": "same"})
-    assert clock[0] == 1005.
-    assert second["actual_device"] == "cpu"
-    assert second["gpu_wait_started_epoch"] == 1000.
-    monkeypatch.setattr(campaign, "_gpu_busy", lambda **kwargs: pytest.fail("retained CPU fallback must bypass GPU query"))
-    third = campaign._training_device({}, options, 2000., lambda: False,
-                                     lambda *_args, **_kwargs: None, path, {"source": "same"})
-    assert third["actual_device"] == "cpu"
-    with pytest.raises(RuntimeError, match="provenance changed"):
-        campaign._training_device({}, options, 2000., lambda: False,
-                                  lambda *_args, **_kwargs: None, path, {"source": "changed"})
-
-
-@pytest.mark.parametrize("policy", [{}, {"cpu_fallback": False, "gpu_wait_timeout_seconds": 10},
-                                    {"cpu_fallback": True, "gpu_wait_timeout_seconds": 10}])
-def test_overall_deadline_prevents_training_even_if_cpu_fallback_enabled(tmp_path, monkeypatch, policy):
-    clock = [1000.]
-    monkeypatch.setattr(campaign.time, "time", lambda: clock[0])
-    monkeypatch.setattr(campaign.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    monkeypatch.setattr(campaign, "_gpu_busy", lambda **kwargs: True)
-    result = campaign._training_device({}, policy,
-                                       1002., lambda: False, lambda *_args, **_kwargs: None,
-                                       tmp_path / "execution.json", {})
-    assert clock[0] == 1002.
-    assert result["stage"] == "training_pending"
-    assert result["actual_device"] is None
-    assert result["stop_reason"] == "stop_requested_or_budget_expired"
-
-
-@pytest.mark.parametrize("duration", [float("nan"), float("inf"), -1.])
-def test_invalid_gpu_wait_policy_is_rejected(tmp_path, duration):
-    with pytest.raises(ValueError, match="finite and nonnegative"):
-        campaign._training_device({}, {"gpu_wait_timeout_seconds": duration}, 2000., lambda: False,
-                                  lambda *_args, **_kwargs: None, tmp_path / "execution.json", {})
 
 
 def test_stop_kills_running_solvers_and_requeues_the_case(campaign_fixture, monkeypatch):

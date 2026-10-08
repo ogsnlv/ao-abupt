@@ -568,7 +568,8 @@ def assess_results(plan: dict, results: dict[str, dict]) -> dict:
 
 
 def run_validation(config_path: str, root: str = "work/uav_validation", jobs: int = 2,
-                   prepare_only: bool = False) -> dict:
+                   prepare_only: bool = False, stopped: Callable[[], bool] | None = None) -> dict:
+    """Standalone runs stop on SIGTERM/SIGINT; an embedding driver passes `stopped` instead."""
     if jobs not in (1, 2, 3):
         raise ValueError("Validation jobs must be 1, 2 or 3")
     root_path = Path(root).resolve()
@@ -586,13 +587,17 @@ def run_validation(config_path: str, root: str = "work/uav_validation", jobs: in
             return initial_gate
         if os.environ.get("WM_PROJECT_VERSION") != "v2512":
             raise RuntimeError("Source scripts/environment.sh before running validation")
-        stopped = False
+        signalled = False
+
+        def is_stopped() -> bool:
+            return signalled or (stopped is not None and stopped())
 
         def request_stop(_signum, _frame):
-            nonlocal stopped
-            stopped = True
+            nonlocal signalled
+            signalled = True
 
-        handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+        handlers = {} if stopped is not None else {
+            sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT)}
         results, active, sessions = {}, {}, set()
         iterator = iter(descriptors)
         exhausted = False
@@ -600,17 +605,17 @@ def run_validation(config_path: str, root: str = "work/uav_validation", jobs: in
             with ThreadPoolExecutor(max_workers=jobs) as executor:
                 while active or not exhausted:
                     sessions = {value for value in sessions if _session_members(value)} | _owned_sessions()
-                    if stopped:
+                    if is_stopped():
                         exhausted = True
                         for session in sessions:
                             terminate_session(session, grace_seconds=2)
-                    while len(active) < jobs and not exhausted and not stopped:
+                    while len(active) < jobs and not exhausted and not is_stopped():
                         try:
                             descriptor = next(iterator)
                         except StopIteration:
                             exhausted = True
                             break
-                        active[executor.submit(_execute_study, descriptor, lambda: stopped)] = descriptor["study"]["name"]
+                        active[executor.submit(_execute_study, descriptor, is_stopped)] = descriptor["study"]["name"]
                     if not active:
                         break
                     done, _ = wait(active, timeout=1, return_when=FIRST_COMPLETED)
@@ -622,14 +627,14 @@ def run_validation(config_path: str, root: str = "work/uav_validation", jobs: in
                             results[name] = {"name": name, "status": "failed", "error": repr(error)}
                         _write_json(root_path / "study_report.json", assess_results(plan, results))
             report = assess_results(plan, results)
-            report["status"] = "stopped" if stopped else "passed" if report["pilot_accepted"] else "failed"
-            if stopped:
+            report["status"] = "stopped" if is_stopped() else "passed" if report["pilot_accepted"] else "failed"
+            if is_stopped():
                 report["pilot_accepted"] = False
             _write_json(root_path / "study_report.json", report)
             _write_json(root_path / "validation_gate.json", report)
             return report
         finally:
-            if stopped:
+            if is_stopped():
                 for session in sessions | _owned_sessions():
                     terminate_session(session, grace_seconds=2)
             for sig, handler in handlers.items():

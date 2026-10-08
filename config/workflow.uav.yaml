@@ -173,9 +173,6 @@ campaign:
   retain_raw_case_ids: []
   validation_gate: work/uav_validation_v2/validation_gate.json
   training_reserve_hours: 36
-  gpu_wait_timeout_seconds: 3600
-  cpu_fallback: true
-  cpu_threads: 4
 
 # Longer validation caps allow the independently refined grid to settle.
 # All coefficient, residual, integration and y+ acceptance limits are unchanged.
