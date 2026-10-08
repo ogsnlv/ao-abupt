@@ -1,0 +1,29 @@
+{
+  "repository": "https://github.com/Emmi-AI/anchored-branched-universal-physics-transformers",
+  "commit": "2211068fd58600c52ed38de692f020e2d2b7c987",
+  "source_directory": "src/modules",
+  "license": "Emmi AI Non-Production License (ENPL)",
+  "changes": [
+    "Mechanical import namespace rewrite: modules -> ab_upt._vendor.modules",
+    "Added empty package __init__.py where needed"
+  ],
+  "original_sha256": {
+    "modules/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "modules/rope_frequency.py": "9fddaf967c269737e3a8e30d155775df91dc32ec80c85209336c19d0feb2a755",
+    "modules/supernode_pooling_posonly.py": "557081d192c16119579d4c6bb7572f041706b81a212b055a8edeff40aa82a2ad",
+    "modules/mlp.py": "c4b053e0fd895482706b8aa211a389d5f216210b8804005a07b55129ac1f2b94",
+    "modules/continuous_sincos_embed.py": "719542482f45c51bfa3844b709cd8b7bd598a101533dffaf64a7ed83a22c07a8",
+    "modules/rope.py": "5940225f4303cd8a61ef60bea5180a90b1473fe5655484ed0f31fd4eb5b91c5e",
+    "modules/attention/anchor_attention.py": "7c0d743e0f65bad89077ecaf59be9cf6e2de69719bfb1ff0b1c8e9f5b0a826a2",
+    "modules/attention/__init__.py": "2e47ab1d2bb26462cb458344b7d5e9c2abafb12c1195bc8ef70b14d4940374f5",
+    "modules/attention/dot_product_attention.py": "ba41f2f5e6543923be636c94e60aee57766864277f043decc95fae1e42ff430f",
+    "modules/attention/sharedweights_splitattn_attention.py": "65139af12927769710c24d01aff7e95cd949dc202823dae4564b5e8fa46d32fd",
+    "modules/attention/perceiver_attention.py": "875facfc72d327c2edfe70c5bacb67f866d60bb1c35749fb585985f1a0cfc2ba",
+    "modules/attention/sharedweights_crossattn_attention.py": "12c6760f50cd12d6d90dc30458e82d8678b07891c863d5d858d8fa750857cd91",
+    "modules/blocks/__init__.py": "f86ebf1f193b2a9bf21facb2b7087502952031c9df9f9f6f6d081db025ae5111",
+    "modules/blocks/perceiver_block.py": "5da1b9968fb621df286e3776f22065a1b7a500b219f8982194629f4953f95d2d",
+    "modules/blocks/transformer_block.py": "1296c48b3c7bede04dcabbeaa5a50379f910c7e7448bb79e05a036f94c65c19a"
+  },
+  "adapted_model_source": "src/model.py",
+  "adapted_model_original_sha256": "f90a7598599b2935da7f1aae0eb11204a04b216027b10db49eebb985cf98636d"
+}

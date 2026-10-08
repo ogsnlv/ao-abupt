@@ -1,0 +1,53 @@
+# Paths resolve relative to this configuration file. Start only after the UAV
+# campaign has QC-accepted, extracted cases in all three geometry-held-out splits.
+dataset_dir: ../work/uav_campaign/dataset
+output_dir: ../work/uav_campaign/training/ab_upt_4080
+
+model:
+  ndim: 2
+  input_dim: 2
+  output_dim_surface: 3
+  output_dim_volume: 4
+  condition_dim: 5
+  dim: 192
+  num_heads: 3
+  geometry_depth: 1
+  blocks: pscscs
+  num_surface_blocks: 6
+  num_volume_blocks: 6
+  radius: 0.25
+  gradient_checkpointing: true
+
+sampling:
+  geometry_supernodes: 64
+  surface_anchors: 128
+  surface_queries: null  # full surface required for optional Cl/Cd loss
+  volume_anchors: 256
+  volume_queries: 1024
+  evaluation_volume_queries: 4096
+  volume_box: [-5.0, 12.0, -6.0, 6.0]
+  coordinate_scale: 1.0
+
+training:
+  seed: 2026
+  device: cuda
+  precision: bfloat16
+  epochs: 100
+  early_stopping_patience: 20
+  min_epochs: 20
+  learning_rate: 0.00005
+  min_learning_rate: 0.000001
+  weight_decay: 0.05
+  gradient_accumulation: 4
+  gradient_clip: 1.0
+
+loss:
+  field_weights:
+    surface_query_pressure: 1.0
+    surface_query_wallshearstress: 1.0
+    volume_query_pressure: 0.5
+    volume_query_velocity: 1.0
+    volume_query_vorticity: 0.5
+  # Enable only after integrated CFD Cl/Cd agrees with forceCoeffs during QC.
+  coefficient_weight: 0.05
+  coefficient_scales: [0.5, 0.02]

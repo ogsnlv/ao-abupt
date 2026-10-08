@@ -1,0 +1,4 @@
+Licensed by Emmi AI under the Emmi AI Non-Production License (ENPL)
+
+Modified for this project: absolute imports from modules.* are namespaced to
+ab_upt._vendor.modules.*. No attention, pooling, or embedding algorithms changed.

@@ -1,0 +1,55 @@
+{
+  "retrieved_date": "2026-10-01",
+  "retrieved_timezone": "Asia/Yerevan",
+  "files": [
+    {
+      "file": "e387_c_drg.txt",
+      "url": "https://m-selig.web.engr.illinois.edu/pd/pub/lsat/vol4/e387_c_drg.txt",
+      "sha256": "ffd629b2baec8eca82d155081f0f0d9a0d8a496cf4ee0a7c300773d9ff55fb76",
+      "bytes": 12122,
+      "http_last_modified": "Wed, 04 Feb 2015 19:00:59 GMT"
+    },
+    {
+      "file": "e387_c_lft.txt",
+      "url": "https://m-selig.web.engr.illinois.edu/pd/pub/lsat/vol4/e387_c_lft.txt",
+      "sha256": "0481408e362b56ebda6483e20985e42c212237cd92109ad75833ce67d5dd675d",
+      "bytes": 9678,
+      "http_last_modified": "Wed, 04 Feb 2015 19:00:59 GMT"
+    },
+    {
+      "file": "GPL.TXT",
+      "url": "https://m-selig.web.engr.illinois.edu/pd/pub/lsat/GPL.TXT",
+      "sha256": "99ef66104f7cb52fb3ec2c31953fa02adf87057eebc690c62b79e379a5d6ca87",
+      "bytes": 18307,
+      "http_last_modified": "Wed, 04 Feb 2015 19:00:54 GMT"
+    },
+    {
+      "file": "MANIFEST.html",
+      "url": "https://m-selig.web.engr.illinois.edu/pd/pub/lsat/MANIFEST.html",
+      "sha256": "9b60880c205fc299b9bd2756ce2679cd44c6d58e23141f957ce433f7c804e45d",
+      "bytes": 8864,
+      "http_last_modified": null
+    },
+    {
+      "file": "COPYRIGHT_AND_TERMS.html",
+      "url": "https://m-selig.web.engr.illinois.edu/pd.html",
+      "sha256": "d6ae3ad601502bc97aba82c09247584a10b34b5b7027f78e8ed126a69533c3ee",
+      "bytes": 8171,
+      "http_last_modified": null
+    },
+    {
+      "file": "e387.dat",
+      "url": "https://m-selig.web.engr.illinois.edu/ads/coord/e387.dat",
+      "sha256": "98aa8a4076edbfd1c52e3a2d0cf17b1ef1cbc51ae5da3ab8e5361047b89ee523",
+      "bytes": 1287,
+      "http_last_modified": "Tue, 17 Feb 2026 06:29:43 GMT"
+    },
+    {
+      "file": "NREL-SR-500-34515.pdf",
+      "url": "https://m-selig.web.engr.illinois.edu/uiuc_lsat/vol4/NREL-SR-500-34515.pdf",
+      "sha256": "ef71fe7cb30e94cf59cd8cd1a7ab37510c8156ef280995d022af07529a5bcd37",
+      "bytes": 3274755,
+      "http_last_modified": "Wed, 04 Feb 2015 18:40:34 GMT"
+    }
+  ]
+}

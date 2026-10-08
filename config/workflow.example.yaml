@@ -1,0 +1,127 @@
+project:
+  root: work
+  random_seed: 20260729
+  openfoam_version: "OpenCFD OpenFOAM v2512"
+
+airfoils:
+  input_dir: data/raw_airfoils
+  include_glob: "**/*.dat"
+  generated_cst_csv: null
+  naca_codes: ["0012", "2412", "4412"]
+  cst_weights_per_side: 8
+  cst_n1: 0.5
+  cst_n2: 1.0
+  points_per_side: 241
+  # The six-block topology has one trailing-edge vertex. A blunt input TE is
+  # smoothly closed over the last fraction of chord and the CST fit is performed
+  # after this operation, so the stored CST vector exactly defines the CFD shape.
+  force_sharp_te: true
+  te_close_start_x_over_c: 0.98
+  min_thickness_over_c: 0.004
+  max_thickness_over_c: 0.30
+  max_abs_camber_over_c: 0.15
+  max_cst_fit_rmse: 0.0015
+
+sampling:
+  method: sobol
+  cases_per_airfoil: 64
+  reynolds: [5.0e4, 2.0e7]
+  reynolds_scale: log
+  mach: [0.05, 0.80]
+  alpha_deg: [-12.0, 18.0]
+  turbulence_intensity: [0.0005, 0.01]
+  turbulence_scale: log
+  turbulent_length_scale_over_c: 0.01
+  # Re and Ma are sampled independently. With fixed chord and T_inf, the
+  # workflow changes p_inf (and therefore rho_inf) to satisfy both values.
+  thermodynamic_state:
+    chord_m: 1.0
+    temperature_K: 288.15
+    gamma: 1.4
+    gas_constant_J_kgK: 287.05
+    sutherland_As: 1.458e-6
+    sutherland_Ts_K: 110.4
+    pressure_bounds_Pa: [2500.0, 500000.0]
+  split_by_airfoil:
+    train: 0.80
+    validation: 0.10
+    test: 0.10
+
+mesh:
+  domain_upstream_chords: 25.0
+  domain_downstream_chords: 40.0
+  domain_normal_chords: 25.0
+  surface_cells_upper_le: 140
+  surface_cells_upper_te: 180
+  surface_cells_lower_le: 140
+  surface_cells_lower_te: 180
+  wake_cells: 220
+  upstream_cells: 140
+  radial_cells: 150
+  radial_growth_ratio: 1.12
+  # Distributed circumferential grading avoids abrupt cell-size jumps between
+  # the leading, trailing, and wake blocks.
+  leading_surface_grading: 0.015
+  leading_farfield_grading: 20
+  trailing_grading: 5
+  wake_grading: 20
+  target_y_plus: 0.7
+  first_cell_safety_factor: 0.8
+  extrusion_thickness_m: 0.01
+  mesh_anchor_x_over_c: 0.30
+  check_mesh_max_non_orthogonality: 70
+
+solver:
+  family: compressible_steady_rans
+  turbulence_model: kOmegaSSTLM
+  max_iterations: 6000
+  write_interval: 500
+  residual_control:
+    p: 1.0e-6
+    U: 2.0e-6
+    k: 1.0e-5
+    omega: 1.0e-5
+    e: 1.0e-6
+    ReThetat: 1.0e-5
+    gammaInt: 1.0e-5
+  convergence:
+    force_window: 300
+    max_relative_std_cl: 0.002
+    max_relative_std_cd: 0.01
+    require_residual_control: true
+  parallel:
+    processes_per_case: 4
+    method: scotch
+  fallback:
+    enabled: false
+    # This scaffold records separated/non-steady cases as failed by default.
+    # A production campaign should route them to a separately validated URANS
+    # template rather than silently mixing steady and time-averaged targets.
+
+postprocess:
+  volume_fields: [C, p, U, vorticity]
+  surface_fields: [p, wallShearStress, yPlus]
+  store_raw_openfoam_case: false
+  vtk_ascii: true
+  surface_coordinate_convention: xz
+  volume_box_chords: [-5.0, 12.0, -6.0, 6.0]
+  max_volume_points_per_case: 120000
+  near_surface_fraction: 0.45
+  random_fraction: 0.35
+  wake_fraction: 0.20
+
+ab_upt:
+  geometry_points: 481
+  geometry_supernodes: 128
+  surface_anchors: 256
+  surface_queries: -1  # all CFD surface faces; required for coefficient integration
+  volume_anchors: 4096
+  volume_queries: 8192
+  condition_features:
+    - log10_reynolds
+    - mach
+    - sin_alpha
+    - cos_alpha
+    - log10_turbulence_intensity
+  target_surface: [cp, ctau_x, ctau_z]
+  target_volume: [cp, u_over_uinf, w_over_uinf, omega_y_c_over_uinf]

@@ -1,0 +1,6 @@
+The OpenFOAM blockMesh/extrudeMesh topology and several dictionary conventions
+are adapted from the OpenFOAM Foundation 14 aerofoilNACA0012Steady tutorial.
+OpenFOAM is Copyright OpenFOAM Foundation and distributed under GPL.
+
+The conditioned 2D model is derived from the model.py supplied by the user. Its
+use remains subject to the upstream AB-UPT implementation's license.

@@ -1,0 +1,155 @@
+project:
+  root: work/uav_incompressible_classic_corrected
+  random_seed: 20261001
+  openfoam_version: OpenCFD OpenFOAM v2512
+airfoils:
+  input_dir: data/uav_airfoils
+  include_glob: '**/*.dat'
+  generated_cst_csv: null
+  naca_codes:
+  - '0012'
+  cst_weights_per_side: 8
+  cst_n1: 0.5
+  cst_n2: 1.0
+  points_per_side: 241
+  force_sharp_te: true
+  te_close_start_x_over_c: 0.98
+  min_thickness_over_c: 0.004
+  max_thickness_over_c: 0.3
+  max_abs_camber_over_c: 0.15
+  max_cst_fit_rmse: 0.0015
+  use_cst_geometry: true
+sampling:
+  method: sobol
+  cases_per_airfoil: 1
+  reynolds:
+  - 499999.0
+  - 500001.0
+  reynolds_scale: log
+  mach:
+  - 0.02
+  - 0.16
+  alpha_deg:
+  - 3.999999
+  - 4.000001
+  turbulence_intensity:
+  - 0.00099999
+  - 0.00100001
+  turbulence_scale: log
+  turbulent_length_scale_over_c: 0.01
+  thermodynamic_state:
+    chord_m: 0.3
+    temperature_K: 288.15
+    gamma: 1.4
+    gas_constant_J_kgK: 287.05
+    sutherland_As: 1.458e-06
+    sutherland_Ts_K: 110.4
+    pressure_bounds_Pa:
+    - 90000.0
+    - 110000.0
+    pressure_Pa: 101325.0
+  split_by_airfoil:
+    train: 0.8
+    validation: 0.1
+    test: 0.1
+mesh:
+  domain_upstream_chords: 25.0
+  domain_downstream_chords: 40.0
+  domain_normal_chords: 25.0
+  surface_cells_upper_le: 80
+  surface_cells_upper_te: 100
+  surface_cells_lower_le: 80
+  surface_cells_lower_te: 100
+  wake_cells: 120
+  upstream_cells: 140
+  radial_cells: 100
+  radial_growth_ratio: 1.12
+  leading_surface_grading: 0.015
+  leading_farfield_grading: 20
+  trailing_grading: 5
+  wake_grading: 20
+  target_y_plus: 0.5
+  first_cell_safety_factor: 0.8
+  extrusion_thickness_m: 0.003
+  mesh_anchor_x_over_c: 0.3
+  check_mesh_max_non_orthogonality: 70
+  quality_policy: wall_resolved_2d
+solver:
+  family: incompressible_steady_rans
+  turbulence_model: kOmegaSSTLM
+  max_iterations: 6000
+  write_interval: 500
+  residual_control:
+    p: 1.0e-06
+    U: 2.0e-06
+    k: 1.0e-05
+    omega: 1.0e-05
+    ReThetat: 1.0e-05
+    gammaInt: 1.0e-05
+  convergence:
+    force_window: 300
+    max_relative_std_cl: 0.002
+    max_relative_std_cd: 0.01
+    require_residual_control: true
+    max_y_plus: 1.0
+  parallel:
+    processes_per_case: 4
+    method: scotch
+  fallback:
+    enabled: false
+  linear_tolerance: 1.0e-08
+  linear_rel_tol: 0.0
+  pressure_smoother: DICGaussSeidel
+  n_non_orthogonal_correctors: 1
+  relaxation_factors:
+    p: 0.3
+    U: 0.3
+    turbulence: 0.3
+  simple_consistent: false
+  case_timeout_seconds: 1800
+  turbulence_convection: upwind
+  nonorthogonal_correction: corrected
+postprocess:
+  volume_fields:
+  - C
+  - p
+  - U
+  - vorticity
+  surface_fields:
+  - p
+  - wallShearStress
+  - yPlus
+  store_raw_openfoam_case: false
+  vtk_ascii: true
+  surface_coordinate_convention: xz
+  volume_box_chords:
+  - -5.0
+  - 12.0
+  - -6.0
+  - 6.0
+  max_volume_points_per_case: 30000
+  near_surface_fraction: 0.45
+  random_fraction: 0.35
+  wake_fraction: 0.2
+ab_upt:
+  geometry_points: 481
+  geometry_supernodes: 64
+  surface_anchors: 128
+  surface_queries: -1
+  volume_anchors: 512
+  volume_queries: 2048
+  condition_features:
+  - log10_reynolds
+  - mach
+  - sin_alpha
+  - cos_alpha
+  - log10_turbulence_intensity
+  target_surface:
+  - cp
+  - ctau_x
+  - ctau_z
+  target_volume:
+  - cp
+  - u_over_uinf
+  - w_over_uinf
+  - omega_y_c_over_uinf

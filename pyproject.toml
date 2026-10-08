@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aerofoam-upt"
+version = "0.1.0"
+description = "Configurable OpenFOAM v2512 workflow for 2D airfoil CFD data generation and AB-UPT dataset packaging"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "GPL-3.0-or-later"}
+authors = [{name = "CSIE Aero Optim workflow"}]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "PyYAML>=6.0",
+  "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+train = ["torch>=2.6", "einops>=0.7", "torch-geometric>=2.6"]
+geometry = ["aerosandbox==4.2.10"]
+dev = ["pytest>=7.4", "ruff>=0.4"]
+
+[project.scripts]
+aerofoam-prepare = "aerofoam_upt.cli:prepare"
+aerofoam-manifest = "aerofoam_upt.cli:manifest"
+aerofoam-mesh = "aerofoam_upt.cli:mesh"
+aerofoam-cases = "aerofoam_upt.cli:cases"
+aerofoam-run = "aerofoam_upt.cli:run"
+aerofoam-qc = "aerofoam_upt.cli:qc"
+aerofoam-extract = "aerofoam_upt.cli:extract"
+aerofoam-pack = "aerofoam_upt.cli:pack"
+
+[tool.setuptools]
+packages = ["aerofoam_upt", "ab_upt", "ab_upt._vendor", "ab_upt._vendor.modules", "ab_upt._vendor.modules.attention", "ab_upt._vendor.modules.blocks"]
+package-dir = {aerofoam_upt = "src/aerofoam_upt", ab_upt = "ab_upt"}
+
+[tool.setuptools.package-data]
+"ab_upt._vendor" = ["LICENSE", "Notice", "PROVENANCE.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100

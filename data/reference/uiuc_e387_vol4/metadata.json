@@ -1,0 +1,119 @@
+{
+  "reference_id": "uiuc_e387_e_clean_vol4",
+  "attribution": "Experimental performance data produced under the UIUC Low-Speed Airfoil Test program; Michael S. Selig and Bryan D. McGranahan, University of Illinois at Urbana-Champaign.",
+  "report": {
+    "title": "Wind Tunnel Aerodynamic Tests of Six Airfoils for Use on Small Wind Turbines",
+    "identifier": "NREL/SR-500-34515",
+    "revision": "October 2004",
+    "url": "https://m-selig.web.engr.illinois.edu/uiuc_lsat/vol4/NREL-SR-500-34515.pdf"
+  },
+  "experiment": {
+    "model": "E387 (E)",
+    "builder": "Y. Tinel",
+    "surface_condition": "clean, smooth fiberglass; no artificial transition trip",
+    "nominal_chord_m": 0.3048,
+    "nominal_span_m": 0.854075,
+    "mean_model_ordinate_deviation_mm": 0.231,
+    "geometry_evidence": "Table 4.2, printed page 40 (PDF page 61); setup printed page 4 (PDF page 25).",
+    "drag_measurement": "Average of eight spanwise wake surveys; cl and alpha are from the same drag run.",
+    "test_temperature_K": null,
+    "test_pressure_Pa": null,
+    "test_mach": null
+  },
+  "turbulence": {
+    "measurement": "axial hot-wire turbulence intensity with test apparatus installed",
+    "units": "percent",
+    "evidence": "Table 2.1, printed page 7 (PDF page 28); discussion printed page 8.",
+    "unique_cfd_turbulence_intensity_established": false,
+    "measurements": [
+      {
+        "nominal_reynolds": 100000,
+        "dc": 0.1248,
+        "high_pass_0_1_Hz": 0.1228,
+        "high_pass_3_Hz": 0.1012,
+        "high_pass_10_Hz": 0.0968
+      },
+      {
+        "nominal_reynolds": 200000,
+        "dc": 0.1418,
+        "high_pass_0_1_Hz": 0.1458,
+        "high_pass_3_Hz": 0.08,
+        "high_pass_10_Hz": 0.0772
+      },
+      {
+        "nominal_reynolds": 350000,
+        "dc": 0.1506,
+        "high_pass_0_1_Hz": 0.1574,
+        "high_pass_3_Hz": 0.075,
+        "high_pass_10_Hz": 0.0718
+      },
+      {
+        "nominal_reynolds": 500000,
+        "dc": 0.158,
+        "high_pass_0_1_Hz": 0.1957,
+        "high_pass_3_Hz": 0.0842,
+        "high_pass_10_Hz": 0.0754
+      }
+    ],
+    "cfd_note": "Convert percent to fraction; investigate sensitivity. Integral length scale is not supplied by these polar files."
+  },
+  "geometry": {
+    "file": "e387.dat",
+    "kind": "nominal UIUC coordinate database shape, not the measured E387(E) specimen",
+    "source_url": "https://m-selig.web.engr.illinois.edu/ads/coord/e387.dat",
+    "cfd_note": "CST fitting, normalization and trailing-edge closure introduce additional geometry differences; retain their errors."
+  },
+  "derived_csv": {
+    "file": "e387_clean.csv",
+    "sha256": "85f9cba9b728ba99f995acbe323d1a5e85b86a2477df37ffaf56f075dd8fe332",
+    "created_date": "2026-10-01",
+    "rows": 112,
+    "modification": "Format conversion with provenance columns only; original measured alpha, cl, cd and spanwise cd values retained.",
+    "command": ".venv/bin/python scripts/compare_reference.py convert-uiuc --source data/reference/uiuc_e387_vol4/e387_c_drg.txt --output data/reference/uiuc_e387_vol4/e387_clean.csv"
+  },
+  "coverage": [
+    {
+      "average_reynolds": 100029,
+      "rows": 17,
+      "alpha_min_deg": -5.25,
+      "alpha_max_deg": 11.14
+    },
+    {
+      "average_reynolds": 199879,
+      "rows": 19,
+      "alpha_min_deg": -6.24,
+      "alpha_max_deg": 12.2
+    },
+    {
+      "average_reynolds": 300289,
+      "rows": 19,
+      "alpha_min_deg": -6.25,
+      "alpha_max_deg": 12.17
+    },
+    {
+      "average_reynolds": 349865,
+      "rows": 19,
+      "alpha_min_deg": -6.25,
+      "alpha_max_deg": 12.14
+    },
+    {
+      "average_reynolds": 459961,
+      "rows": 19,
+      "alpha_min_deg": -6.23,
+      "alpha_max_deg": 12.16
+    },
+    {
+      "average_reynolds": 500094,
+      "rows": 19,
+      "alpha_min_deg": -6.2,
+      "alpha_max_deg": 12.13
+    }
+  ],
+  "limitations": [
+    "No measured polar coverage near Re=1000000.",
+    "No measured specimen coordinates were acquired.",
+    "Nominal chord and assumed atmosphere can match Reynolds number without reproducing exact experimental Mach number.",
+    "Separate lift/moment sweeps contain hysteresis branches and are not merged with drag runs.",
+    "Coefficient agreement does not establish mesh independence or complete physical validation."
+  ]
+}

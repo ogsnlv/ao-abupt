@@ -1,0 +1,33 @@
+These experimental performance data were produced under the UIUC Low-Speed
+Airfoil Test program. Credit: Michael S. Selig and Bryan D. McGranahan,
+University of Illinois at Urbana-Champaign.
+
+Reference: Selig, M. S., and McGranahan, B. D., Wind Tunnel Aerodynamic Tests
+of Six Airfoils for Use on Small Wind Turbines, NREL/SR-500-34515, revised
+October 2004 (Summary of Low-Speed Airfoil Data, Volume 4).
+Obtain the report and original data from:
+https://m-selig.web.engr.illinois.edu/pd.html
+https://m-selig.web.engr.illinois.edu/uiuc_lsat/vol4/NREL-SR-500-34515.pdf
+
+The original performance-data bytes and notices are preserved here. The
+performance data are provided under the source GPL terms in GPL.TXT.
+COPYRIGHT_AND_TERMS.html preserves the provider's copyright and terms page;
+MANIFEST.html preserves the required UIUC Low-Speed Airfoil Tests Manifesto.
+Redistributions must retain attribution, these notices and the license, and
+must preserve recipients' freedom to copy and distribute the original data.
+No warranty is provided. Geometry coordinates are a separate UIUC resource;
+the performance-data GPL statement does not establish a license for every
+coordinate file. The e387.dat provenance identifies its coordinate source.
+
+Derived file e387_clean.csv: created on 2026-10-01 by this workflow from
+e387_c_drg.txt using scripts/compare_reference.py convert-uiuc. The change is
+a format conversion with added provenance columns; no coefficient values were
+altered, averaged, smoothed, fitted or inferred. The derived performance CSV
+retains the source GPL terms. It contains the clean E387 (E) drag runs only,
+including directly paired angle, lift and drag values. The separate lift file
+contains other runs and sweep branches and has deliberately not been merged.
+
+Comparison commands require explicit agreement tolerances. A coefficient
+agreement result is not a claim of complete physical validation. The chosen
+CFD and reference geometry mapping must be reviewed, and mesh convergence,
+transition assumptions and experimental/model differences assessed separately.
