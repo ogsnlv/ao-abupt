@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 from copy import deepcopy
 from pathlib import Path
@@ -12,12 +13,32 @@ class ConfigError(ValueError):
     """Raised when the workflow configuration is incomplete or inconsistent."""
 
 
+def read_config(path: str | Path) -> dict[str, Any]:
+    """Read YAML; an optional `base:` file (relative to this one) is deep-merged underneath."""
+    path = Path(path).expanduser().resolve()
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ConfigError(f"Configuration must be a YAML mapping: {path}")
+    base = data.pop("base", None)
+    return _merge(read_config(path.parent / base), data) if base else data
+
+
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        both_dicts = isinstance(value, dict) and isinstance(merged.get(key), dict)
+        merged[key] = _merge(merged[key], value) if both_dicts else value
+    return merged
+
+
+def config_sha256(path: str | Path) -> str:
+    """Hash of the merged configuration, so editing a base invalidates its children."""
+    return hashlib.sha256(yaml.safe_dump(read_config(path), sort_keys=True).encode()).hexdigest()
+
+
 def load_config(path: str | Path) -> dict[str, Any]:
     path = Path(path).expanduser().resolve()
-    with path.open("r", encoding="utf-8") as stream:
-        cfg = yaml.safe_load(stream)
-    if not isinstance(cfg, dict):
-        raise ConfigError(f"Configuration must be a YAML mapping: {path}")
+    cfg = read_config(path)
 
     required = ("project", "airfoils", "sampling", "mesh", "solver", "postprocess", "ab_upt")
     missing = [key for key in required if key not in cfg]

@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 from aerofoam_upt import campaign, runner
-from aerofoam_upt.config import ensure_project_dirs
+from aerofoam_upt.config import config_sha256, ensure_project_dirs
 from aerofoam_upt.physics import solver_family_metadata
 
 
@@ -25,7 +25,7 @@ def campaign_fixture(tmp_path, monkeypatch):
     gate = tmp_path / "validation_gate.json"
     gate.write_text(json.dumps({"pilot_accepted": True}))
     config_path = tmp_path / "workflow.yaml"
-    config_path.write_text("test configuration bytes\n")
+    config_path.write_text("test_configuration: 1\n")
     cfg = {
         "project": {"root": str(tmp_path / "work"), "random_seed": 41},
         "solver": {"case_timeout_seconds": 30, "family": "incompressible_steady_rans",
@@ -58,7 +58,7 @@ def campaign_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(campaign, "_snapshot_sources", lambda _root: source_hashes.copy())
     monkeypatch.setattr(campaign, "_source_hashes", lambda: source_hashes.copy())
     gate.write_text(json.dumps({"pilot_accepted": True,
-                              "base_config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
+                              "base_config_sha256": config_sha256(config_path),
                               "source_sha256": source_hashes.copy()}))
 
     def render(row, case, _mesh, _cfg):

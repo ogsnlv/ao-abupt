@@ -23,7 +23,7 @@ import pandas as pd
 import yaml
 
 from .case import render_case
-from .config import ensure_project_dirs, load_config
+from .config import config_sha256, ensure_project_dirs, load_config
 from .doe import _case_id
 from .extract import extract_case
 from .physics import FLOW_CONVENTION, solver_family_metadata
@@ -349,8 +349,8 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
                 "naca_zero_absolute": {"cl": 0.005, "cm": 0.002}, "naca_positive_cl_min": 0.0,
                 "all_studies_require_qc_and_extraction": True,
                 "coarse_grid_and_tu_coefficient_deltas_are_informational": True}
-    identity = {"campaign_configuration_sha256": sha256_file(config_path),
-                "base_config_sha256": sha256_file(config_path),
+    identity = {"campaign_configuration_sha256": config_sha256(config_path),
+                "base_config_sha256": config_sha256(config_path),
                 "source_sha256": sources, "reference_sha256": reference_hashes,
                 "studies": studies, "criteria": criteria,
                 "effective_validation_caps": {key: settings[key] for key in ("case_timeout_seconds", "max_iterations")},

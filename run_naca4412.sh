@@ -19,10 +19,10 @@ mkdir -p "$(dirname "$CONFIG")"
 # prescribed operating point to approximately 12 significant digits.
 "$PYTHON" - "$CONFIG" "${1:-1.0e6}" "${2:-4.0}" "${3:-0.001}" "${MPI_RANKS:-4}" <<'PY'
 import sys, yaml
+from aerofoam_upt.config import read_config
 
 path, re, alpha, tu, ranks = sys.argv[1:]
-with open("config/workflow.example.yaml", encoding="utf-8") as stream:
-    cfg = yaml.safe_load(stream)
+cfg = read_config("config/workflow.example.yaml")
 cfg["project"]["root"] = "work/naca4412_single"
 cfg["airfoils"]["input_dir"] = "work/naca4412_single/no_raw_airfoils"
 cfg["airfoils"]["naca_codes"] = ["4412"]

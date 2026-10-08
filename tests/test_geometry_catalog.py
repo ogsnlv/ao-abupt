@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from aerofoam_upt.airfoil import prepare_airfoil, write_dat
-from aerofoam_upt.config import load_config
+from aerofoam_upt.config import load_config, read_config
 from aerofoam_upt.cst import coordinates_from_cst
 from aerofoam_upt.doe import generate_manifest
 from aerofoam_upt.geometry_catalog import geometry_groups, import_database
@@ -18,7 +18,7 @@ from aerofoam_upt.prepare import prepare_airfoils
 @pytest.fixture
 def catalog_config(tmp_path: Path):
     template = Path(__file__).resolve().parents[1] / "config" / "workflow.example.yaml"
-    cfg = yaml.safe_load(template.read_text())
+    cfg = read_config(template)
     cfg["project"]["root"] = str(tmp_path / "work")
     cfg["airfoils"]["input_dir"] = str(tmp_path / "raw")
     cfg["airfoils"]["naca_codes"] = ["0012", "2412", "4412"]

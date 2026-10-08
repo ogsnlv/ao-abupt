@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aerofoam_upt.campaign import _source_hashes, atomic_json
-from aerofoam_upt.config import load_config
+from aerofoam_upt.config import config_sha256, load_config
 from aerofoam_upt.runner import _pid_start, case_lock_live
 
 
@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         provenance = {
-            "configuration_sha256": hashlib.sha256(Path(args.config).read_bytes()).hexdigest(),
+            "configuration_sha256": config_sha256(args.config),
             "training_sha256": hashlib.sha256(Path(args.training_config).read_bytes()).hexdigest(),
             "source_sha256": _source_hashes(),
             "validation_root": str(Path(args.validation_root).resolve()),

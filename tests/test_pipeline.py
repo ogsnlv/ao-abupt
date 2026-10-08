@@ -19,7 +19,7 @@ def pipeline(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     config = tmp_path / "workflow.yaml"
     training = tmp_path / "training.yaml"
-    config.write_text("numerical settings version 1\n")
+    config.write_text("numerical_settings: 1\n")
     training.write_text("training settings version 1\n")
     validation = tmp_path / "validation"
     validation.mkdir()
@@ -114,7 +114,7 @@ def test_resume_provenance_change_rejected_before_subprocess(pipeline, monkeypat
     module, args, _, config, root = pipeline
     monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: FakeProcess(2))
     assert module.main(args) == 2
-    config.write_text("numerical settings version 2\n")
+    config.write_text("numerical_settings: 2\n")
     monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("must not launch changed inputs"))
     with pytest.raises(RuntimeError, match="Pipeline inputs changed"):
         module.main(args)

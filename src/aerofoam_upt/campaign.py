@@ -20,9 +20,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from .case import render_case
-from .config import ensure_project_dirs, load_config
+from .config import config_sha256, ensure_project_dirs, load_config, read_config
 from .dataset import pack_dataset
 from .doe import generate_manifest
 from .extract import extract_case
@@ -388,8 +389,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
         gate = json.loads(gate_path.read_text())
         if gate.get("pilot_accepted") is not True:
             raise RuntimeError("Pilot validation has not passed; refusing a large CFD campaign")
-        config_bytes = Path(config_path).read_bytes()
-        config_hash = hashlib.sha256(config_bytes).hexdigest()
+        config_hash = config_sha256(config_path)
         if gate.get("base_config_sha256") != config_hash:
             raise RuntimeError("Validation gate does not match the campaign configuration")
         if gate.get("source_sha256") != _source_hashes():
@@ -419,7 +419,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
                 "coverage_binning": binning,
             }
             atomic_json(plan_path, plan)
-            (paths["root"] / "workflow_config.yaml").write_bytes(config_bytes)
+            (paths["root"] / "workflow_config.yaml").write_text(yaml.safe_dump(read_config(config_path), sort_keys=False))
         deadline = plan["deadline_epoch"]
         if deadline_epoch is not None:
             deadline = min(deadline, deadline_epoch)

@@ -49,9 +49,6 @@ sampling:
     gas_constant_J_kgK: 287.05
     sutherland_As: 1.458e-06
     sutherland_Ts_K: 110.4
-    pressure_bounds_Pa:
-    - 90000.0
-    - 110000.0
     pressure_Pa: 101325.0
   split_by_airfoil:
     train: 0.7

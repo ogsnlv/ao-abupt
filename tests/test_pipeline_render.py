@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from aerofoam_upt.case import create_cases
-from aerofoam_upt.config import load_config
+from aerofoam_upt.config import load_config, read_config
 from aerofoam_upt.doe import generate_manifest
 from aerofoam_upt.mesh import build_meshes
 from aerofoam_upt.prepare import prepare_airfoils
@@ -14,7 +14,7 @@ from aerofoam_upt.prepare import prepare_airfoils
 
 def test_render_pipeline_without_openfoam(tmp_path: Path):
     template = Path(__file__).resolve().parents[1] / "config" / "workflow.example.yaml"
-    cfg_data = yaml.safe_load(template.read_text())
+    cfg_data = read_config(template)
     cfg_data["project"]["root"] = str(tmp_path / "work")
     cfg_data["airfoils"]["input_dir"] = str(tmp_path / "empty")
     cfg_data["airfoils"]["naca_codes"] = ["0012", "2412"]
