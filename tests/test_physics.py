@@ -1,3 +1,4 @@
+import pytest
 import math
 
 from aerofoam_upt.physics import (
@@ -34,4 +35,6 @@ def test_state_recovers_requested_re_and_mach():
 
 def test_transition_and_first_cell_are_positive():
     assert transition_re_thetat_from_tu(0.001) > 20
+    with pytest.raises(ValueError, match="low-turbulence"):
+        transition_re_thetat_from_tu(0.02)
     assert first_cell_height_for_y_plus(2.0e7, 1.0, 1.0) > 0

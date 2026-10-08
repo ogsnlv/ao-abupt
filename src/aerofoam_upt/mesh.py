@@ -265,7 +265,6 @@ def _surface_values(contour: np.ndarray, x_anchor: float) -> tuple[float, float]
 
 def _check_mesh_metrics(
     log_text: str, max_non_orthogonality: float,
-    policy: str = "strict",
 ) -> dict[str, Any]:
     """Validate a high-aspect-ratio wall-resolved 2D mesh.
 
@@ -290,8 +289,6 @@ def _check_mesh_metrics(
             raise RuntimeError(f"checkMesh did not report {name}")
         metrics[name] = float(match.group(1))
 
-    if policy not in {"strict", "wall_resolved_2d"}:
-        raise ValueError(f"Unknown mesh quality policy: {policy}")
     failures: list[str] = []
     if not re.search(r"\bEnd\s*$", log_text):
         failures.append("incomplete checkMesh log")
@@ -304,19 +301,16 @@ def _check_mesh_metrics(
             f"non-orthogonality {metrics['max_non_orthogonality']:.3g} > "
             f"{max_non_orthogonality:.3g}"
         )
-    determinant_floor = 0.001 if policy == "strict" else 1e-12
-    aspect_limit = 1000 if policy == "strict" else 100000
+    determinant_floor, aspect_limit = 1e-12, 100000
     if metrics["min_determinant"] < determinant_floor:
         failures.append(f"determinant {metrics['min_determinant']:.3g} < {determinant_floor:g}")
     if metrics["max_aspect_ratio"] > aspect_limit:
         failures.append(f"aspect ratio {metrics['max_aspect_ratio']:.3g} > {aspect_limit:g}")
-    if policy == "wall_resolved_2d":
-        if "2 solution (non-empty) directions (1 0 1)" not in log_text:
-            failures.append("wall_resolved_2d policy requires a 2D x-z mesh")
+    if "2 solution (non-empty) directions (1 0 1)" not in log_text:
+        failures.append("wall_resolved_2d policy requires a 2D x-z mesh")
     generic_failures = re.findall(r"^\s*\*\*\*(.+)$", log_text, flags=re.MULTILINE)
     permitted = ("High aspect ratio cells found", "Cells with small determinant")
-    unhandled = [line.strip() for line in generic_failures
-                 if policy == "strict" or not line.strip().startswith(permitted)]
+    unhandled = [line.strip() for line in generic_failures if not line.strip().startswith(permitted)]
     failures.extend(unhandled)
     failed_count = re.search(r"Failed (\d+) mesh checks", log_text)
     if failed_count and int(failed_count.group(1)) != len(generic_failures):
@@ -339,7 +333,7 @@ def _check_mesh_metrics(
     if failures:
         raise RuntimeError("Mesh quality validation failed: " + "; ".join(failures))
     metrics["generic_check_failures"] = [line.strip() for line in generic_failures]
-    metrics["policy"] = policy
+    metrics["policy"] = "wall_resolved_2d"
     return metrics
 
 
@@ -592,7 +586,6 @@ def build_meshes(cfg: dict[str, Any], execute: bool = False, overwrite: bool = F
             metrics = _check_mesh_metrics(
                 check_log.read_text(encoding="utf-8", errors="replace"),
                 float(cfg["mesh"]["check_mesh_max_non_orthogonality"]),
-                str(cfg["mesh"].get("quality_policy", "strict")),
             )
             parameters_path = mesh_dir / "mesh_parameters.json"
             parameters = json.loads(parameters_path.read_text(encoding="utf-8"))

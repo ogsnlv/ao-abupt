@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 
 from .airfoil import (
-    load_cst_csv,
     read_dat,
     sections_from_cst,
     write_prepared_airfoil,
@@ -70,20 +69,8 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
         candidates.append((name, [contour], f"generated:{name}",
                            {"kind": "naca4", "code": str(code).zfill(4)}))
 
-    cst_csv = airfoil_cfg.get("generated_cst_csv")
-    if cst_csv:
-        for name, params in load_cst_csv(cst_csv, int(airfoil_cfg["cst_weights_per_side"])):
-            candidates.append(
-                (
-                    name,
-                    sections_from_cst(params, int(airfoil_cfg["points_per_side"])),
-                    f"cst_csv:{Path(cst_csv).resolve()}",
-                    {"kind": "cst_csv", "sha256": sha256_file(Path(cst_csv))},
-                )
-            )
-
     if not candidates:
-        raise ValueError("No .dat, NACA, or CST airfoils were configured")
+        raise ValueError("No .dat or NACA airfoils were configured")
 
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, str]] = []

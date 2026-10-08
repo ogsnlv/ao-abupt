@@ -64,11 +64,9 @@ def transition_re_thetat_from_tu(turbulence_intensity_fraction: float) -> float:
     if turbulence_intensity_fraction <= 0:
         raise ValueError("Turbulence intensity must be positive")
     tu = 100.0 * turbulence_intensity_fraction
-    if tu <= 1.3:
-        value = 1173.51 - 589.428 * tu + 0.2196 / tu**2
-    else:
-        value = 331.50 * (tu - 0.5658) ** (-0.671)
-    return max(float(value), 20.0)
+    if tu > 1.3:
+        raise ValueError("Only the low-turbulence branch (Tu <= 1.3%) of the correlation is implemented")
+    return max(float(1173.51 - 589.428 * tu + 0.2196 / tu**2), 20.0)
 
 
 def state_from_re_ma(

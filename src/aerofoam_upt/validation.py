@@ -239,7 +239,7 @@ def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
     config.pop("_config_path", None)
     config.pop("_config_dir", None)
     config["project"]["root"] = str(root / study["name"])
-    config["airfoils"].update(input_dir=str(inputs), generated_cst_csv=None,
+    config["airfoils"].update(input_dir=str(inputs),
                                naca_codes=["0012"] if study["geometry"] == "naca0012" else [],
                                include_glob="none/*.dat" if study["geometry"] == "naca0012" else "e387.dat")
     config["airfoils"].pop("augmentation", None)

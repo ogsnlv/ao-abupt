@@ -5,7 +5,6 @@ project:
 airfoils:
   input_dir: data/uav_airfoils
   include_glob: '**/*.dat'
-  generated_cst_csv: null
   naca_codes: []
   cst_weights_per_side: 8
   cst_n1: 0.5
@@ -25,7 +24,6 @@ airfoils:
     max_displacement_over_c: 0.015
     max_attempts_per_parent: 30
 sampling:
-  method: sobol
   cases_per_airfoil: 16
   reynolds:
   - 200000.0
@@ -114,8 +112,6 @@ solver:
   parallel:
     processes_per_case: 4
     method: scotch
-  fallback:
-    enabled: false
   case_timeout_seconds: 3600
   purge_write: 2
 postprocess:

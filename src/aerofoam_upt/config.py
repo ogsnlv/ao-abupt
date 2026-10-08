@@ -61,13 +61,6 @@ def load_config(path: str | Path) -> dict[str, Any]:
         input_dir = (Path.cwd() / input_dir).resolve()
     cfg["airfoils"]["input_dir"] = str(input_dir)
 
-    cst_csv = cfg["airfoils"].get("generated_cst_csv")
-    if cst_csv:
-        cst_csv = Path(cst_csv)
-        if not cst_csv.is_absolute():
-            cst_csv = (Path.cwd() / cst_csv).resolve()
-        cfg["airfoils"]["generated_cst_csv"] = str(cst_csv)
-
     _validate(cfg)
     return cfg
 
@@ -126,6 +119,11 @@ def _validate(cfg: dict[str, Any]) -> None:
     if abs(total - 1.0) > 1e-8:
         raise ConfigError("sampling.split_by_airfoil fractions must sum to 1")
 
+    if cfg["mesh"].get("quality_policy") != "wall_resolved_2d":
+        raise ConfigError("mesh.quality_policy must be wall_resolved_2d")
+    if cfg["airfoils"].get("use_cst_geometry") is not True or cfg["airfoils"].get("force_sharp_te") is not True:
+        raise ConfigError("airfoils.use_cst_geometry and airfoils.force_sharp_te must be true "
+                          "(the CFD geometry is the sharp-TE CST reconstruction)")
     if int(cfg["airfoils"]["cst_weights_per_side"]) < 3:
         raise ConfigError("Use at least 3 CST weights per side")
 

@@ -72,9 +72,6 @@ def case_lock_live(path: Path) -> bool:
         return False
     try:
         data = json.loads(path.read_text())
-        if isinstance(data, int):  # Older locks held only the parent PID.
-            os.kill(data, 0)
-            return True
         if _pid_start(int(data["owner_pid"])) == data["owner_start"]:
             return True
         if data.get("child_session"):
@@ -84,7 +81,7 @@ def case_lock_live(path: Path) -> bool:
             return True
     except ProcessLookupError:
         return False
-    except (ValueError, KeyError, PermissionError, json.JSONDecodeError):
+    except (ValueError, KeyError, TypeError, PermissionError, json.JSONDecodeError):
         return True  # Unknown ownership must not cause an automatic restart.
     return False
 

@@ -6,7 +6,6 @@ project:
 airfoils:
   input_dir: data/uav_airfoils
   include_glob: '**/*.dat'
-  generated_cst_csv: null
   naca_codes:
   - '0012'
   cst_weights_per_side: 8
@@ -21,7 +20,6 @@ airfoils:
   max_cst_fit_rmse: 0.0015
   use_cst_geometry: true
 sampling:
-  method: sobol
   cases_per_airfoil: 1
   reynolds:
   - 499999.0
@@ -91,8 +89,6 @@ solver:
   parallel:
     processes_per_case: 4
     method: scotch
-  fallback:
-    enabled: false
   linear_tolerance: 1.0e-08
   linear_rel_tol: 0.0
   pressure_smoother: DICGaussSeidel
