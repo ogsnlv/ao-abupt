@@ -7,10 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 from scipy.spatial import cKDTree
 
-from .config import ensure_project_dirs
 from .cst import CSTParameters, surfaces_from_cst
 from .physics import FLOW_CONVENTION, solver_family_metadata
 from .qc import evaluate_case, parse_force_coefficients
@@ -390,50 +388,3 @@ def extract_case(
         json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
     )
     return report
-
-
-def extract_cases(
-    cfg: dict[str, Any],
-    split: str | None = None,
-    limit: int | None = None,
-    include_failed_qc: bool = False,
-) -> Path:
-    paths = ensure_project_dirs(cfg)
-    manifest_path = paths["manifests"] / "cases.csv"
-    frame = pd.read_csv(manifest_path)
-    for column in ("result_path", "result_sha256", "extraction_error"):
-        frame[column] = frame[column].astype("string") if column in frame else pd.Series(pd.NA, index=frame.index, dtype="string")
-    selected = frame[frame["status"].isin(["complete", "failed", "extraction_failed"] if include_failed_qc else ["complete"])]
-    if split is not None:
-        selected = selected[selected["split"] == split]
-    if limit is not None:
-        selected = selected.head(limit)
-    if selected.empty:
-        raise ValueError("No completed CFD cases match the extraction filters")
-
-    failures: list[dict[str, str]] = []
-    for index, row in selected.iterrows():
-        case_dir = Path(row["case_dir"])
-        if not case_dir.exists():
-            case_dir = paths["cases"] / str(row["case_id"])
-        result_path = paths["results"] / f"{row['case_id']}.npz"
-        try:
-            report = extract_case(case_dir, result_path, cfg, allow_failed_qc=include_failed_qc)
-            frame.loc[index, "result_path"] = str(result_path.resolve())
-            frame.loc[index, "result_sha256"] = report["result_sha256"]
-            for coefficient in ("cl", "cd", "cm"):
-                frame.loc[index, coefficient] = report["reference_coefficients"][coefficient]
-            frame.loc[index, "status"] = "extracted" if report["qc_passed"] else "extracted_failed_qc"
-            frame.loc[index, "surface_integration_error_cl"] = report["integration_abs_error"]["cl"]
-            frame.loc[index, "surface_integration_error_cd"] = report["integration_abs_error"]["cd"]
-            frame.loc[index, "max_y_plus"] = report["max_y_plus"]
-        except Exception as exc:  # per-case isolation is intentional for campaigns
-            failures.append({"case_id": str(row["case_id"]), "error": repr(exc)})
-            frame.loc[index, "status"] = "extraction_failed"
-            frame.loc[index, "extraction_error"] = repr(exc)
-
-    frame.to_csv(manifest_path, index=False)
-    (paths["logs"] / "extraction_failures.json").write_text(
-        json.dumps(failures, indent=2), encoding="utf-8"
-    )
-    return manifest_path

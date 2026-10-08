@@ -6,9 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 
-from .config import ensure_project_dirs
 from .physics import FLOW_CONVENTION, solver_family_metadata
 
 HEADER = r'''/*--------------------------------*- C++ -*----------------------------------*\
@@ -536,61 +534,3 @@ def render_case(
     (case_dir / "case.json").write_text(
         json.dumps(case_metadata, indent=2, sort_keys=True), encoding="utf-8"
     )
-
-
-def create_cases(
-    cfg: dict[str, Any],
-    split: str | None = None,
-    limit: int | None = None,
-    overwrite: bool = False,
-    copy_mesh: bool = False,
-    case_ids: set[str] | None = None,
-) -> Path:
-    paths = ensure_project_dirs(cfg)
-    manifest_path = paths["manifests"] / "cases.csv"
-    if not manifest_path.exists():
-        raise FileNotFoundError("Case manifest is missing. Run 02_generate_manifest.py first.")
-    frame = pd.read_csv(manifest_path)
-    if "case_dir" in frame:
-        frame["case_dir"] = frame["case_dir"].astype("string")
-    else:
-        frame["case_dir"] = pd.Series(pd.NA, index=frame.index, dtype="string")
-    selected = frame if split is None else frame[frame["split"] == split]
-    if case_ids is not None:
-        requested = {str(case_id) for case_id in case_ids}
-        missing = requested - set(frame["case_id"].astype(str))
-        if missing:
-            raise ValueError(f"Requested case IDs are absent from the manifest: {sorted(missing)}")
-        selected = selected[selected["case_id"].astype(str).isin(requested)]
-    if limit is not None:
-        selected = selected.head(limit)
-
-    for index, series in selected.iterrows():
-        row = series.to_dict()
-        case_dir = paths["cases"] / str(row["case_id"])
-        mesh_dir = paths["meshes"] / str(row["airfoil_id"])
-        if case_dir.exists() and overwrite:
-            shutil.rmtree(case_dir)
-        if not case_dir.exists():
-            render_case(row, case_dir, mesh_dir, cfg, copy_mesh=copy_mesh)
-            frame.loc[index, "status"] = "case_created"
-        else:
-            try:
-                existing = json.loads((case_dir / "case.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise ValueError(f"Existing case metadata cannot be reused: {case_dir}") from exc
-            required = {"case_id": str(row["case_id"]), "airfoil_id": str(row["airfoil_id"]),
-                        "flow_convention": FLOW_CONVENTION,
-                        "turbulence_model": cfg["solver"]["turbulence_model"]}
-            required.update(solver_family_metadata(cfg["solver"]["family"]))
-            if any(existing.get(key) != value for key, value in required.items()):
-                raise ValueError(
-                    f"Existing case identity or flow convention differs: {case_dir}. "
-                    "Use a new project root or explicitly recreate the case."
-                )
-            if frame.loc[index, "status"] == "planned":  # rendered before an interrupted run
-                frame.loc[index, "status"] = "case_created"
-        frame.loc[index, "case_dir"] = str(case_dir.resolve())
-
-    frame.to_csv(manifest_path, index=False)
-    return manifest_path

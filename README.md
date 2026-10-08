@@ -105,9 +105,10 @@ create it once with:
 ```bash
 python scripts/import_airfoil_database.py \
   --config config/workflow.uav.yaml --output-dir data/uav_airfoils --limit 96
-python scripts/01_prepare_airfoils.py --config config/workflow.uav.yaml
-python scripts/02_generate_manifest.py --config config/workflow.uav.yaml
 ```
+
+Validation (`--prepare-only`) and the campaign prepare the airfoils and the case
+manifest themselves; there is no separate step-by-step command path.
 
 The importer requires a new or empty destination, preserves original coordinates,
 and records the database version, file hashes, screening decisions and seed in

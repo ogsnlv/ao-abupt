@@ -22,16 +22,6 @@ train = ["torch>=2.6", "einops>=0.7", "torch-geometric>=2.6"]
 geometry = ["aerosandbox==4.2.10"]
 dev = ["pytest>=7.4", "ruff>=0.4"]
 
-[project.scripts]
-aerofoam-prepare = "aerofoam_upt.cli:prepare"
-aerofoam-manifest = "aerofoam_upt.cli:manifest"
-aerofoam-mesh = "aerofoam_upt.cli:mesh"
-aerofoam-cases = "aerofoam_upt.cli:cases"
-aerofoam-run = "aerofoam_upt.cli:run"
-aerofoam-qc = "aerofoam_upt.cli:qc"
-aerofoam-extract = "aerofoam_upt.cli:extract"
-aerofoam-pack = "aerofoam_upt.cli:pack"
-
 [tool.setuptools]
 packages = ["aerofoam_upt", "ab_upt", "ab_upt._vendor", "ab_upt._vendor.modules", "ab_upt._vendor.modules.attention", "ab_upt._vendor.modules.blocks"]
 package-dir = {aerofoam_upt = "src/aerofoam_upt", ab_upt = "ab_upt"}

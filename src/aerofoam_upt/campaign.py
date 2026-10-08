@@ -164,8 +164,7 @@ def _source_files() -> list[Path]:
                      if path.is_file() and (path.suffix in {".py", ".sh", ".yaml", ".json"}
                                             or path.name in {"LICENSE", "Notice"}
                                             or path.is_relative_to(project / "tests/fixtures")))
-    files.extend(project / name for name in ("pyproject.toml", "requirements.lock.txt", "README.md", "LICENSE", "NOTICE",
-                                           "workflow.sh", "run_naca4412.sh"))
+    files.extend(project / name for name in ("pyproject.toml", "requirements.lock.txt", "README.md", "LICENSE", "NOTICE"))
     return files
 
 

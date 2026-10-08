@@ -2,10 +2,9 @@ import json
 from pathlib import Path
 
 import pandas as pd
-import pytest
 import yaml
 
-from aerofoam_upt.case import create_cases
+from aerofoam_upt.case import render_case
 from aerofoam_upt.config import load_config, read_config
 from aerofoam_upt.doe import generate_manifest
 from aerofoam_upt.mesh import build_meshes
@@ -41,11 +40,9 @@ def test_render_pipeline_without_openfoam(tmp_path: Path):
     assert all((path / "system" / "fvSchemes").exists() for path in mesh_dirs)
     assert all((path / "system" / "fvSolution").exists() for path in mesh_dirs)
 
-    create_cases(cfg, limit=2)
-    updated = pd.read_csv(manifest)
-    created = updated[updated["status"] == "case_created"]
-    assert len(created) == 2
-    case_dir = Path(created.iloc[0]["case_dir"])
+    row = cases.iloc[0].to_dict()
+    case_dir = tmp_path / "work/cases" / row["case_id"]
+    render_case(row, case_dir, tmp_path / "work/meshes" / row["airfoil_id"], cfg)
     assert (case_dir / "0" / "U").exists()
     assert "kOmegaSSTLM" in (case_dir / "constant" / "turbulenceProperties").read_text()
     assert (case_dir / "constant" / "transportProperties").exists()
@@ -64,28 +61,3 @@ def test_render_pipeline_without_openfoam(tmp_path: Path):
     assert "smoother        DICGaussSeidel;" in solution
     assert "nNonOrthogonalCorrectors 1;" in solution
     assert "p               0.2;" in solution
-
-    # Replaying rendering must not demote already accepted training samples.
-    first_id = str(created.iloc[0]["case_id"])
-    updated.loc[updated.case_id == first_id, "status"] = "extracted"
-    updated.to_csv(manifest, index=False)
-    create_cases(cfg, case_ids={first_id})
-    replay = pd.read_csv(manifest)
-    assert replay.loc[replay.case_id == first_id, "status"].item() == "extracted"
-    next_id = str(replay.loc[replay.status == "planned", "case_id"].iloc[0])
-    create_cases(cfg, case_ids={next_id})
-    replay = pd.read_csv(manifest)
-    assert (replay.status == "case_created").sum() == 2
-    assert replay.loc[replay.case_id == next_id, "status"].item() == "case_created"
-
-    case_metadata["turbulence_model"] = "kOmegaSST"
-    (case_dir / "case.json").write_text(json.dumps(case_metadata))
-    with pytest.raises(ValueError, match="differs"):
-        create_cases(cfg, case_ids={first_id})
-    case_metadata["turbulence_model"] = cfg["solver"]["turbulence_model"]
-
-    # An old sign convention cannot be reused simply because its case ID matches.
-    case_metadata.pop("flow_convention")
-    (case_dir / "case.json").write_text(json.dumps(case_metadata))
-    with pytest.raises(ValueError, match="flow convention differs"):
-        create_cases(cfg, case_ids={first_id})

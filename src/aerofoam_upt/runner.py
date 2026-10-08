@@ -7,14 +7,12 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from .config import ensure_project_dirs
 from .qc import evaluate_case, write_qc_report
 
 DEFAULT_CASE_TIMEOUT_SECONDS = 7200
@@ -233,62 +231,3 @@ def _run_one(
             terminate_session(process.pid)
             process.wait()
         lock_path.unlink(missing_ok=True)
-
-
-def run_cases(
-    cfg: dict[str, Any],
-    split: str | None = None,
-    jobs: int = 1,
-    limit: int | None = None,
-    force: bool = False,
-    stream: bool = False,
-) -> Path:
-    paths = ensure_project_dirs(cfg)
-    manifest_path = paths["manifests"] / "cases.csv"
-    frame = pd.read_csv(manifest_path)
-    selected = frame[frame["status"].isin(["case_created", "failed", "complete"])]
-    if split is not None:
-        selected = selected[selected["split"] == split]
-    if limit is not None:
-        selected = selected.head(limit)
-    if selected.empty:
-        raise ValueError("No created cases match the requested filters")
-
-    tasks = [(int(index), str(row["case_dir"])) for index, row in selected.iterrows()]
-    if jobs <= 1:
-        for index, case_dir in tasks:
-            record_result(frame, index, _run_one(case_dir, cfg, force, stream))
-            save_manifest(frame, manifest_path)
-    else:
-        with ProcessPoolExecutor(max_workers=jobs) as pool:
-            future_map = {
-                pool.submit(_run_one, case_dir, cfg, force, stream): index for index, case_dir in tasks
-            }
-            for future in as_completed(future_map):
-                record_result(frame, future_map[future], future.result())
-                save_manifest(frame, manifest_path)
-    return manifest_path
-
-
-def collect_qc(
-    cfg: dict[str, Any],
-    split: str | None = None,
-    limit: int | None = None,
-) -> Path:
-    """Evaluate cases already executed externally, e.g. by a SLURM array."""
-    paths = ensure_project_dirs(cfg)
-    manifest_path = paths["manifests"] / "cases.csv"
-    frame = pd.read_csv(manifest_path)
-    selected = frame[frame["case_dir"].notna() & (frame["status"] != "extracted")]
-    if split is not None:
-        selected = selected[selected["split"] == split]
-    if limit is not None:
-        selected = selected.head(limit)
-
-    for index, row in selected.iterrows():
-        case_dir = Path(row["case_dir"])
-        report = evaluate_case(case_dir, cfg)
-        write_qc_report(case_dir, report)
-        record_result(frame, index, {"qc": report, "returncode": 0})
-        save_manifest(frame, manifest_path)
-    return manifest_path

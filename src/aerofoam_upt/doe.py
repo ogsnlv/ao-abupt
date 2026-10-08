@@ -53,7 +53,7 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
         metadata_files = sorted(airfoil_root.glob("*/metadata.json"))
     if not metadata_files:
         raise FileNotFoundError(
-            f"No prepared airfoils found in {airfoil_root}. Run 01_prepare_airfoils.py first."
+            f"No prepared airfoils found in {airfoil_root}. Run prepare_airfoils first."
         )
 
     sampling = cfg["sampling"]
