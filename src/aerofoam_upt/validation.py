@@ -25,7 +25,8 @@ import yaml
 from .case import render_case
 from .config import ensure_project_dirs, load_config
 from .doe import _case_id
-from .extract import FLOW_CONVENTION, extract_case
+from .extract import extract_case
+from .physics import FLOW_CONVENTION, solver_family_metadata
 from .geometry_catalog import sha256_file
 from .mesh import build_meshes
 from .physics import (
@@ -35,7 +36,7 @@ from .physics import (
     sutherland_dynamic_viscosity,
 )
 from .prepare import prepare_airfoils
-from .runner import _run_one, _session_members, case_lock_live, terminate_session
+from .runner import _owned_sessions, _run_one, _session_members, case_lock_live, terminate_session
 
 MESH_TOLERANCES = {"cl": 0.01, "cd": 0.0005, "cm": 0.002}
 REFERENCE_TOLERANCES = {"cl": 0.05, "cd": 0.002}
@@ -428,15 +429,12 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
 
 
 def _fidelity(family: str, turbulence_model: str) -> dict:
-    if family not in {"compressible_steady_rans", "incompressible_steady_rans"}:
-        raise ValueError(f"Unsupported validation solver family: {family}")
     if turbulence_model not in {"kOmegaSST", "kOmegaSSTLM"}:
         raise ValueError(f"Unsupported validation turbulence model: {turbulence_model}")
-    incompressible = family == "incompressible_steady_rans"
-    return {"solver_family": family,
-            "turbulence_model": turbulence_model,
-            "pressure_convention": "kinematic_gauge" if incompressible else "absolute_Pa",
-            "wall_shear_convention": "kinematic_m2_s2" if incompressible else "dynamic_Pa"}
+    metadata = solver_family_metadata(family)
+    return {"solver_family": family, "turbulence_model": turbulence_model,
+            "pressure_convention": metadata["pressure_convention"],
+            "wall_shear_convention": metadata["wall_shear_convention"]}
 
 
 def _verify_npz(path: Path, family: str, turbulence_model: str) -> dict:
@@ -484,9 +482,7 @@ def _execute_study(descriptor: dict, stopped: Callable[[], bool]) -> dict:
         build_meshes(config, execute=True, timeout_seconds=900)
         if stopped():
             return result
-        qc_path = case / "qc.json"
-        existing_pass = qc_path.exists() and json.loads(qc_path.read_text()).get("passed") is True
-        outcome = _run_one(str(case), config, force=any(case.glob("log.*")) and not existing_pass)
+        outcome = _run_one(str(case), config, force=False)
         result["qc"] = outcome["qc"]
         if outcome["qc"].get("passed") is not True:
             raise ValueError(f"Validation CFD failed QC: {outcome['qc'].get('reasons')}")
@@ -569,18 +565,6 @@ def assess_results(plan: dict, results: dict[str, dict]) -> dict:
     if domain_pair is not None:
         report["domain_comparison"] = domain_pair
     return report
-
-
-def _owned_sessions() -> set[int]:
-    sessions = set()
-    for path in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            fields = path.read_text().rsplit(")", 1)[1].split()
-            if int(fields[1]) == os.getpid() and int(fields[3]) == int(path.parent.name):
-                sessions.add(int(path.parent.name))
-        except (OSError, ValueError, IndexError):
-            continue
-    return sessions
 
 
 def run_validation(config_path: str, root: str = "work/uav_validation", jobs: int = 2,

@@ -17,6 +17,8 @@ import pandas as pd
 from .config import ensure_project_dirs
 from .qc import evaluate_case, write_qc_report
 
+DEFAULT_CASE_TIMEOUT_SECONDS = 7200
+
 
 def _pid_start(pid: int) -> str | None:
     try:
@@ -35,6 +37,18 @@ def _session_members(session_id: int) -> list[int]:
         except (FileNotFoundError, PermissionError, IndexError, ValueError):
             continue
     return members
+
+
+def _owned_sessions() -> set[int]:
+    sessions = set()
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = path.read_text().rsplit(")", 1)[1].split()
+            if int(fields[1]) == os.getpid() and int(fields[3]) == int(path.parent.name):
+                sessions.add(int(path.parent.name))
+        except (OSError, ValueError, IndexError):
+            continue
+    return sessions
 
 
 def terminate_session(session_id: int, grace_seconds: float = 10) -> None:
@@ -150,10 +164,11 @@ def _run_one(
         }
 
     started = time.monotonic()
-    timeout = float(cfg["solver"].get("case_timeout_seconds", 7200))
+    timeout = float(cfg["solver"].get("case_timeout_seconds", DEFAULT_CASE_TIMEOUT_SECONDS))
     process = None
     try:
-        if force:
+        # Passed cases returned above; stale logs would make RunFunctions skip every step.
+        if force or any(case_dir.glob("log.*")):
             _archive_run_outputs(case_dir)
         if stream:
             process = subprocess.Popen(

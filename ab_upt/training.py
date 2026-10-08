@@ -23,7 +23,7 @@ import torch
 import yaml
 from torch.utils.data import DataLoader
 
-from aerofoam_upt.dataset import RunningStats
+from aerofoam_upt.dataset import train_normalization
 
 from .dataset_adapter import (
     FLOW_CONVENTION,
@@ -99,8 +99,6 @@ def validate_dataset(dataset_dir: str | Path) -> tuple[dict, dict]:
     if "geometry_group" in frame and frame.groupby("geometry_group")["split"].nunique().max() > 1:
         raise ValueError("Geometry leakage: a geometry family occurs in multiple splits")
     names = ("condition", "cst_vector", *FIELDS.values(), "coefficients")
-    stats = {name: RunningStats() for name in names}
-    cst_min, cst_max = None, None
     sample_identity = []
     expected_width = {"condition": 5, "surface_ctau": 2, "volume_velocity": 2,
                       "coefficients": 3}
@@ -146,18 +144,8 @@ def validate_dataset(dataset_dir: str | Path) -> tuple[dict, dict]:
                         raise ValueError(f"Point/label mismatch in {name}: {path}")
             if np.any(sample["surface_ds_over_c"] <= 0):
                 raise ValueError(f"Surface integration weights must be positive: {path}")
-            if row["split"] == "train":
-                for name in names:
-                    value = sample[name]
-                    stats[name].update(value[None, :] if name in
-                                       {"condition", "cst_vector", "coefficients"} else value)
-                cst = sample["cst_vector"].astype(np.float64)
-                cst_min = cst.copy() if cst_min is None else np.minimum(cst_min, cst)
-                cst_max = cst.copy() if cst_max is None else np.maximum(cst_max, cst)
-    normalization = {name: value.result() for name, value in stats.items()}
-    for values in normalization.values():
-        values["std"] = np.maximum(values["std"], 1e-6).tolist()
-    normalization["cst_vector"].update(min=cst_min.tolist(), max=cst_max.tolist())
+    normalization = train_normalization(_result_path(root, row["result_path"])
+                                        for row in frame.to_dict("records") if row["split"] == "train")
     identity = {"samples": sample_identity, "schema": schema}
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return normalization, {

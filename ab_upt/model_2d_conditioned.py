@@ -22,6 +22,7 @@ from ab_upt._vendor.modules.blocks import PerceiverBlock, TransformerBlock
 from ab_upt._vendor.modules.continuous_sincos_embed import ContinuousSincosEmbed
 from ab_upt._vendor.modules.rope_frequency import RopeFrequency
 from ab_upt._vendor.modules.supernode_pooling_posonly import SupernodePoolingPosonly
+from aerofoam_upt.physics import FLOW_CONVENTION
 
 
 class AnchoredBranchedUPT(nn.Module):
@@ -49,7 +50,7 @@ class AnchoredBranchedUPT(nn.Module):
     ):
         super().__init__(**kwargs)
         self.gradient_checkpointing = gradient_checkpointing
-        self.flow_convention = "positive_alpha_positive_z_v1"
+        self.flow_convention = FLOW_CONVENTION
         if dim % num_heads or (dim // num_heads) % 4:
             raise ValueError("dim / num_heads must be divisible by 4 for 2D RoPE")
         self.rope = RopeFrequency(dim=dim // num_heads, ndim=input_dim, assert_positive=False)

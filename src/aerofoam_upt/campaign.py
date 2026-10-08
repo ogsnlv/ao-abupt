@@ -1,6 +1,7 @@
 """Bounded, resumable CFD campaign followed by training on accepted samples."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -26,9 +27,10 @@ from .dataset import pack_dataset
 from .doe import generate_manifest
 from .extract import extract_case
 from .mesh import build_meshes
-from .physics import solver_family_metadata
+from .physics import FLOW_CONVENTION, solver_family_metadata
 from .prepare import prepare_airfoils
-from .runner import _run_one, case_lock_live, record_result, save_manifest, terminate_session
+from .runner import (DEFAULT_CASE_TIMEOUT_SECONDS, _owned_sessions, _run_one, case_lock_live,
+                     record_result, save_manifest, terminate_session)
 
 
 def atomic_json(path: Path, data: dict) -> None:
@@ -208,15 +210,14 @@ def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
     case = paths["cases"] / str(row["case_id"])
     case_cfg = deepcopy(cfg)
     case_cfg["solver"]["case_timeout_seconds"] = max(1, min(
-        float(cfg["solver"].get("case_timeout_seconds", 3600)), deadline - time.time()
+        float(cfg["solver"].get("case_timeout_seconds", DEFAULT_CASE_TIMEOUT_SECONDS)), deadline - time.time()
     ))
-    force = False
     if not case.exists():
         render_case(row, case, paths["meshes"] / str(row["airfoil_id"]), cfg)
     else:
         metadata = json.loads((case / "case.json").read_text())
         required = {"case_id": str(row["case_id"]), "airfoil_id": str(row["airfoil_id"]),
-                    "flow_convention": "positive_alpha_positive_z_v1",
+                    "flow_convention": FLOW_CONVENTION,
                     "turbulence_model": cfg["solver"]["turbulence_model"],
                     **solver_family_metadata(cfg["solver"]["family"])}
         if any(metadata.get(key) != value for key, value in required.items()):
@@ -226,11 +227,8 @@ def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
             if case_lock_live(lock):
                 raise RuntimeError(f"Case remains owned by a live process group: {case}")
             lock.unlink()
-        # Interrupted attempts are archived before a fresh solve. Accepted
-        # cases whose extraction was interrupted can reuse their verified run.
-        qc = case / "qc.json"
-        force = any(case.glob("log.*")) and not (qc.exists() and json.loads(qc.read_text()).get("passed"))
-    result = _run_one(str(case), case_cfg, force=force)
+    # _run_one reuses a passed run and archives any interrupted or failed attempt.
+    result = _run_one(str(case), case_cfg, force=False)
     if result["qc"].get("passed"):
         target = paths["results"] / f"{row['case_id']}.npz"
         try:
@@ -370,17 +368,16 @@ def run_campaign(config_path: str, training_config: str | None = None,
         nonlocal stop_requested
         stop_requested = True
 
-    if lock_path.exists():
-        old_pid = int(lock_path.read_text())
-        try:
-            os.kill(old_pid, 0)
-        except ProcessLookupError:
-            lock_path.unlink()
-        else:
-            raise RuntimeError(f"Campaign process {old_pid} is already active")
-    fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
+    # The kernel releases flock when its owner dies, so stale or empty lock files never block.
+    lock_stream = lock_path.open("a+")
+    try:
+        fcntl.flock(lock_stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_stream.close()
+        raise RuntimeError(f"Another campaign process owns {lock_path}") from None
+    lock_stream.truncate(0)
+    lock_stream.write(str(os.getpid()))
+    lock_stream.flush()
     previous_handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         if os.environ.get("WM_PROJECT_VERSION") != "v2512":
@@ -497,6 +494,8 @@ def run_campaign(config_path: str, training_config: str | None = None,
                     in_flight[executor.submit(_case_job, row, cfg, cfd_deadline, retain)] = index
                 if stop_requested:
                     exhausted = True
+                    for session in _owned_sessions():  # running Allrun sessions
+                        terminate_session(session, grace_seconds=2)
                 if not in_flight:
                     break
                 done, _ = wait(in_flight, timeout=30, return_when=FIRST_COMPLETED)
@@ -505,6 +504,10 @@ def run_campaign(config_path: str, training_config: str | None = None,
                     result = {}
                     try:
                         result = future.result()
+                        if stop_requested and "extraction" not in result:
+                            frame.loc[index, "status"] = "case_created"  # stopped, not failed; rerun on resume
+                            save_manifest(frame, manifest_path)
+                            continue
                         record_result(frame, index, result)
                         frame.loc[index, "qc_reasons"] = json.dumps(result["qc"].get("reasons", []))
                         if "extraction" in result:
@@ -622,5 +625,6 @@ def run_campaign(config_path: str, training_config: str | None = None,
         raise
     finally:
         lock_path.unlink(missing_ok=True)
+        lock_stream.close()
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)

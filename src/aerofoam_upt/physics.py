@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from math import cos, log10, pi, sin, sqrt
 
+# Positive alpha gives positive Uz; legacy samples with another convention must be regenerated.
+FLOW_CONVENTION = "positive_alpha_positive_z_v1"
+
 
 def solver_family_metadata(family: str) -> dict[str, str]:
     conventions = {
@@ -69,10 +72,6 @@ def transition_re_thetat_from_tu(turbulence_intensity_fraction: float) -> float:
     if tu <= 1.3:
         value = 1173.51 - 589.428 * tu + 0.2196 / tu**2
     else:
-        if tu <= 0.5658:
-            # Guard against the high-Tu branch singularity, although this branch
-            # should only be used above 1.3 percent.
-            tu = 0.5658 + 1e-8
         value = 331.50 * (tu - 0.5658) ** (-0.671)
     return max(float(value), 20.0)
 

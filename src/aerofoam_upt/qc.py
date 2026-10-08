@@ -182,6 +182,10 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
         if qc_cfg.get("require_residual_control", True) and not report["residual_control_converged"]:
             reasons.append("residual_control_not_reached")
 
+    # Read QC settings outside the force try-block: a config error must not look like bad CFD data.
+    window = int(qc_cfg["force_window"])
+    std_limits = {"cl": float(qc_cfg["max_relative_std_cl"]), "cd": float(qc_cfg["max_relative_std_cd"]),
+                  "cm": float(qc_cfg.get("max_relative_std_cm", 0.01))}
     try:
         forces = parse_force_coefficients(case_dir)
         force_time = float(forces["Time"][-1])
@@ -189,7 +193,6 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
         report["force_file"] = str(forces["_path"].item())
         if final_time is not None and not np.isclose(force_time, final_time, rtol=0, atol=1e-8):
             reasons.append("force_solver_time_mismatch")
-        window = int(qc_cfg["force_window"])
         if len(forces["Time"]) < max(20, window):
             reasons.append("insufficient_force_history")
         window = min(window, len(forces["Time"]))
@@ -205,8 +208,7 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
         for field, key, floor in (("Cl", "cl", 0.05), ("Cd", "cd", 0.002),
                                   ("CmPitch", "cm", 0.01)):
             report[key] = stats(forces[field][-window:])
-            default_std = 0.01 if key == "cm" else qc_cfg[f"max_relative_std_{key}"]
-            limit = float(qc_cfg.get(f"max_relative_std_{key}", default_std))
+            limit = std_limits[key]
             scale = max(abs(report[key]["mean"]), floor)
             if report[key]["std"] > limit * scale:
                 reasons.append(f"unstable_{key}")

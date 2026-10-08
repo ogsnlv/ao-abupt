@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 
 from .config import ensure_project_dirs
-from .physics import solver_family_metadata
+from .physics import FLOW_CONVENTION, solver_family_metadata
 
 HEADER = r'''/*--------------------------------*- C++ -*----------------------------------*\
   =========                 |
@@ -653,7 +653,7 @@ def render_case(
     case_metadata.update(solver_family_metadata(cfg["solver"]["family"]))
     case_metadata["turbulence_model"] = cfg["solver"]["turbulence_model"]
     case_metadata["wall_k_boundary_condition"] = "fixedValue_zero" if incompressible else "kqRWallFunction"
-    case_metadata["flow_convention"] = "positive_alpha_positive_z_v1"
+    case_metadata["flow_convention"] = FLOW_CONVENTION
     case_metadata["extrusion_thickness_m"] = float(cfg["mesh"]["extrusion_thickness_m"])
     (case_dir / "case.json").write_text(
         json.dumps(case_metadata, indent=2, sort_keys=True), encoding="utf-8"
@@ -702,7 +702,7 @@ def create_cases(
             except (OSError, ValueError) as exc:
                 raise ValueError(f"Existing case metadata cannot be reused: {case_dir}") from exc
             required = {"case_id": str(row["case_id"]), "airfoil_id": str(row["airfoil_id"]),
-                        "flow_convention": "positive_alpha_positive_z_v1",
+                        "flow_convention": FLOW_CONVENTION,
                         "turbulence_model": cfg["solver"]["turbulence_model"]}
             required.update(solver_family_metadata(cfg["solver"]["family"]))
             if any(existing.get(key) != value for key, value in required.items()):
@@ -710,6 +710,8 @@ def create_cases(
                     f"Existing case identity or flow convention differs: {case_dir}. "
                     "Use a new project root or explicitly recreate the case."
                 )
+            if frame.loc[index, "status"] == "planned":  # rendered before an interrupted run
+                frame.loc[index, "status"] = "case_created"
         frame.loc[index, "case_dir"] = str(case_dir.resolve())
 
     frame.to_csv(manifest_path, index=False)

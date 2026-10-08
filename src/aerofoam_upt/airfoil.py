@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -385,9 +384,6 @@ def write_prepared_airfoil(directory: str | Path, airfoil: PreparedAirfoil) -> N
     directory.mkdir(parents=True, exist_ok=True)
     write_dat(directory / "geometry.dat", airfoil.name, airfoil.contour)
     write_obj_ribbon(directory / "airfoil.obj", airfoil.contour)
-    (directory / "metadata.json").write_text(
-        json.dumps(airfoil.metadata(), indent=2, sort_keys=True), encoding="utf-8"
-    )
     np.savez_compressed(
         directory / "geometry.npz",
         contour=airfoil.contour.astype(np.float64),

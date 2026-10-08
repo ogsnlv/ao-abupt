@@ -476,3 +476,34 @@ def test_invalid_gpu_wait_policy_is_rejected(tmp_path, duration):
     with pytest.raises(ValueError, match="finite and nonnegative"):
         campaign._training_device({}, {"gpu_wait_timeout_seconds": duration}, 2000., lambda: False,
                                   lambda *_args, **_kwargs: None, tmp_path / "execution.json", {})
+
+
+def test_stop_kills_running_solvers_and_requeues_the_case(campaign_fixture, monkeypatch):
+    fixture = campaign_fixture
+    killed = []
+
+    def stopped_solve(case_path, _cfg, *, force):
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        return {"case_dir": case_path, "returncode": 124, "qc": {"passed": False, "reasons": ["killed"]}}
+
+    monkeypatch.setattr(campaign, "_run_one", stopped_solve)
+    monkeypatch.setattr(campaign, "_owned_sessions", lambda: {12345})
+    monkeypatch.setattr(campaign, "terminate_session", lambda session, **_kw: killed.append(session))
+    status = campaign.run_campaign(str(fixture["config_path"]))
+    assert status["stage"] == "stopped"
+    assert killed == [12345]
+    statuses = set(pd.read_csv(fixture["manifest"]).status)
+    assert "failed" not in statuses and "case_created" in statuses
+
+
+def test_rerun_of_failed_case_archives_stale_logs_without_force(tmp_path, monkeypatch):
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "log.simpleFoam").write_text("old attempt")
+    (case / "qc.json").write_text(json.dumps({"passed": False, "reasons": ["old"]}))
+    (case / "Allrun").write_text("#!/bin/sh\necho new > log.simpleFoam\n")
+    (case / "Allrun").chmod(0o755)
+    monkeypatch.setattr(runner, "evaluate_case", lambda *_args: {"passed": True, "reasons": []})
+    runner._run_one(str(case), {"solver": {}}, force=False)
+    assert (case / "log.simpleFoam").read_text() == "new\n"
+    assert [path.read_text() for path in case.glob("attempts/*/log.simpleFoam")] == ["old attempt"]

@@ -12,11 +12,9 @@ from scipy.spatial import cKDTree
 
 from .config import ensure_project_dirs
 from .cst import CSTParameters, surfaces_from_cst
-from .physics import solver_family_metadata
+from .physics import FLOW_CONVENTION, solver_family_metadata
 from .qc import evaluate_case, parse_force_coefficients
 from .vtk_legacy import VTKMesh, find_legacy_vtk_pair, legacy_vtk_time, read_legacy_vtk
-
-FLOW_CONVENTION = "positive_alpha_positive_z_v1"
 
 
 def _cell_centres(mesh: VTKMesh) -> np.ndarray:
@@ -35,10 +33,6 @@ def _cell_array(mesh: VTKMesh, name: str) -> np.ndarray:
     if result.ndim == 2 and result.shape[1] == 1:
         result = result[:, 0]
     return result
-
-
-def _find_vtk_files(case_dir: Path) -> tuple[Path, Path]:
-    return find_legacy_vtk_pair(case_dir)
 
 
 def _surface_geometry(mesh: VTKMesh) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -184,12 +178,12 @@ def extract_case(
     if not airfoil_dir.exists():
         airfoil_dir = Path(cfg["project"]["root"]) / "airfoils" / case["airfoil_id"]
     airfoil_meta = json.loads((airfoil_dir / "metadata.json").read_text(encoding="utf-8"))
-    geometry_npz = np.load(airfoil_dir / "geometry.npz")
-    geometry_xy = geometry_npz["contour"].astype(np.float64)
-    cst_vector = geometry_npz["cst_vector"].astype(np.float64)
+    with np.load(airfoil_dir / "geometry.npz") as geometry_npz:
+        geometry_xy = geometry_npz["contour"].astype(np.float64)
+        cst_vector = geometry_npz["cst_vector"].astype(np.float64)
     cst = CSTParameters.from_mapping(airfoil_meta["cst"])
 
-    internal_path, surface_path = _find_vtk_files(case_dir)
+    internal_path, surface_path = find_legacy_vtk_pair(case_dir)
     volume_mesh = read_legacy_vtk(internal_path)
     surface_mesh = read_legacy_vtk(surface_path)
 
@@ -411,7 +405,7 @@ def extract_cases(
     frame = pd.read_csv(manifest_path)
     for column in ("result_path", "result_sha256", "extraction_error"):
         frame[column] = frame[column].astype("string") if column in frame else pd.Series(pd.NA, index=frame.index, dtype="string")
-    selected = frame if include_failed_qc else frame[frame["status"] == "complete"]
+    selected = frame[frame["status"].isin(["complete", "failed", "extraction_failed"] if include_failed_qc else ["complete"])]
     if split is not None:
         selected = selected[selected["split"] == split]
     if limit is not None:

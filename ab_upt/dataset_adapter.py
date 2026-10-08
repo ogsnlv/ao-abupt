@@ -10,18 +10,16 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
-FLOW_CONVENTION = "positive_alpha_positive_z_v1"
+from aerofoam_upt.physics import FLOW_CONVENTION, solver_family_metadata
 
 
 def fidelity_from_schema(schema: dict) -> dict:
     family = schema.get("solver_family")
-    expected = {
-        "compressible_steady_rans": ("absolute_Pa", "dynamic_Pa"),
-        "incompressible_steady_rans": ("kinematic_gauge", "kinematic_m2_s2"),
-    }
-    if family not in expected:
-        raise ValueError("Dataset schema must declare a supported solver_family")
-    pressure, shear = expected[family]
+    try:
+        metadata = solver_family_metadata(family)
+    except ValueError as exc:
+        raise ValueError("Dataset schema must declare a supported solver_family") from exc
+    pressure, shear = metadata["pressure_convention"], metadata["wall_shear_convention"]
     if schema.get("pressure_convention") != pressure or schema.get("wall_shear_convention") != shear:
         raise ValueError("Dataset pressure/shear conventions disagree with solver_family")
     turbulence_model = schema.get("turbulence_model")

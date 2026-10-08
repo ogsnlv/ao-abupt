@@ -11,8 +11,10 @@ import numpy as np
 import pandas as pd
 
 from .config import ensure_project_dirs
+from .physics import FLOW_CONVENTION, solver_family_metadata
 
-FLOW_CONVENTION = "positive_alpha_positive_z_v1"
+NORMALIZED_ARRAYS = ("condition", "cst_vector", "surface_cp", "surface_ctau", "volume_cp",
+                     "volume_velocity", "volume_vorticity", "coefficients")
 
 
 @dataclass
@@ -52,6 +54,26 @@ class RunningStats:
         return {"count": self.count, "mean": self.mean.tolist(), "std": std.tolist()}
 
 
+def train_normalization(result_paths) -> dict[str, Any]:
+    """Train-split moments shared by dataset packing and model training."""
+    stats = {name: RunningStats() for name in NORMALIZED_ARRAYS}
+    cst_min: np.ndarray | None = None
+    cst_max: np.ndarray | None = None
+    for path in result_paths:
+        with np.load(path, allow_pickle=False) as sample:
+            for name in NORMALIZED_ARRAYS:
+                value = sample[name]
+                stats[name].update(value[None, :] if name in {"condition", "cst_vector", "coefficients"} else value)
+            cst = sample["cst_vector"].astype(np.float64)
+            cst_min = cst.copy() if cst_min is None else np.minimum(cst_min, cst)
+            cst_max = cst.copy() if cst_max is None else np.maximum(cst_max, cst)
+    normalization = {name: accumulator.result() for name, accumulator in stats.items()}
+    for values in normalization.values():
+        values["std"] = np.maximum(values["std"], 1e-6).tolist()
+    normalization["cst_vector"].update(min=cst_min.tolist(), max=cst_max.tolist())
+    return normalization
+
+
 def pack_dataset(cfg: dict[str, Any]) -> Path:
     paths = ensure_project_dirs(cfg)
     manifest_path = paths["manifests"] / "cases.csv"
@@ -70,12 +92,9 @@ def pack_dataset(cfg: dict[str, Any]) -> Path:
     sample_hashes = []
     family = cfg["solver"]["family"]
     incompressible = family == "incompressible_steady_rans"
-    conventions = {
-        "solver_family": family,
-        "turbulence_model": cfg["solver"]["turbulence_model"],
-        "pressure_convention": "kinematic_gauge" if incompressible else "absolute_Pa",
-        "wall_shear_convention": "kinematic_m2_s2" if incompressible else "dynamic_Pa",
-    }
+    conventions = {key: value for key, value in solver_family_metadata(family).items()
+                   if key != "solver_executable"}
+    conventions["turbulence_model"] = cfg["solver"]["turbulence_model"]
     for _, row in frame.iterrows():
         path_string = row["result_path"]
         path = Path(path_string)
@@ -119,37 +138,7 @@ def pack_dataset(cfg: dict[str, Any]) -> Path:
     index_frame = frame[index_columns].copy()
     index_frame["result_path"] = [os.path.relpath(p, paths["dataset"]) for p in frame["result_path"]]
 
-    stats = {
-        "condition": RunningStats(),
-        "cst_vector": RunningStats(),
-        "surface_cp": RunningStats(),
-        "surface_ctau": RunningStats(),
-        "volume_cp": RunningStats(),
-        "volume_velocity": RunningStats(),
-        "volume_vorticity": RunningStats(),
-        "coefficients": RunningStats(),
-    }
-    train = frame[frame["split"] == "train"]
-    cst_min: np.ndarray | None = None
-    cst_max: np.ndarray | None = None
-    for result_path in train["result_path"]:
-        with np.load(result_path) as sample:
-            stats["condition"].update(sample["condition"][None, :])
-            stats["cst_vector"].update(sample["cst_vector"][None, :])
-            current_cst = sample["cst_vector"].astype(np.float64)
-            cst_min = current_cst.copy() if cst_min is None else np.minimum(cst_min, current_cst)
-            cst_max = current_cst.copy() if cst_max is None else np.maximum(cst_max, current_cst)
-            stats["surface_cp"].update(sample["surface_cp"])
-            stats["surface_ctau"].update(sample["surface_ctau"])
-            stats["volume_cp"].update(sample["volume_cp"])
-            stats["volume_velocity"].update(sample["volume_velocity"])
-            stats["volume_vorticity"].update(sample["volume_vorticity"])
-            stats["coefficients"].update(sample["coefficients"][None, :])
-
-    normalization = {name: accumulator.result() for name, accumulator in stats.items()}
-    if cst_min is not None and cst_max is not None:
-        normalization["cst_vector"]["min"] = cst_min.tolist()
-        normalization["cst_vector"]["max"] = cst_max.tolist()
+    normalization = train_normalization(frame.loc[frame["split"] == "train", "result_path"])
     (paths["dataset"] / "normalization.json").write_text(
         json.dumps(normalization, indent=2, sort_keys=True), encoding="utf-8"
     )
