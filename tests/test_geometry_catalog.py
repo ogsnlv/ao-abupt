@@ -10,7 +10,7 @@ from aerofoam_upt.airfoil import prepare_airfoil, write_dat
 from aerofoam_upt.config import load_config, read_config
 from aerofoam_upt.cst import coordinates_from_cst
 from aerofoam_upt.doe import generate_manifest
-from aerofoam_upt.geometry_catalog import geometry_groups, import_database
+from aerofoam_upt.geometry_catalog import geometry_groups, sha256_file
 from aerofoam_upt.naca import naca4_coordinates
 from aerofoam_upt.prepare import prepare_airfoils
 
@@ -28,32 +28,15 @@ def catalog_config(tmp_path: Path):
     return load_config(path)
 
 
-def test_database_import_screens_hashes_and_selects_reproducibly(tmp_path, catalog_config):
-    source = tmp_path / "database"
-    source.mkdir()
-    for code in ["0012", "2412", "4412"]:
-        write_dat(source / f"naca{code}.dat", code, naca4_coordinates(code))
-    (source / "broken.dat").write_text("broken\n0 nan\n1 0\n")
-    first = import_database(catalog_config, tmp_path / "first", database_dir=source,
-                            source_version="fixture-v1", limit=2, seed=91)
-    second = import_database(catalog_config, tmp_path / "second", database_dir=source,
-                             source_version="fixture-v1", limit=2, seed=91)
-    report = json.loads(first.read_text())
-    assert report == json.loads(second.read_text())
-    assert report["counts"] == {"source_files": 4, "accepted_unique": 3,
-                                "selected": 2, "rejected": 1}
-    assert len(report["source"]["inventory_sha256"]) == 64
-    with pytest.raises(FileExistsError):
-        import_database(catalog_config, tmp_path / "first", database_dir=source,
-                        source_version="fixture-v1")
-
-
 def test_preparation_detects_changed_import_source(tmp_path, catalog_config):
     source = tmp_path / "database"
     source.mkdir()
     write_dat(source / "naca0012.dat", "NACA0012", naca4_coordinates("0012"))
-    output = tmp_path / "imported"
-    import_database(catalog_config, output, database_dir=source, source_version="fixture")
+    output = source  # a pinned import: files plus the manifest recording their hashes
+    (output / "import_manifest.json").write_text(json.dumps({
+        "source": {"kind": "fixture"},
+        "selected": [{"source_file": "naca0012.dat",
+                      "source_sha256": sha256_file(output / "naca0012.dat")}]}))
     with (output / "naca0012.dat").open("a") as stream:
         stream.write("\nchanged bytes\n")
     catalog_config["airfoils"]["input_dir"] = str(output)

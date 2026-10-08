@@ -83,7 +83,7 @@ python scripts/00_preflight.py --config config/workflow.uav.yaml
 ```
 
 The Python bootstrap installs [requirements.lock.txt](requirements.lock.txt),
-including AeroSandbox 4.2.10, PyTorch 2.6.0 with CUDA 12.4, and compatible PyG
+including PyTorch 2.6.0 with CUDA 12.4, and compatible PyG
 extensions. The OpenFOAM installer verifies the pinned package hash and extracts
 it under `.tools/openfoam2512-root`; installation provenance is retained there.
 It leaves system OpenFOAM installations in place.
@@ -99,20 +99,16 @@ bash scripts/with_environment.sh python scripts/00_preflight.py --config config/
 
 ## Geometry and splits
 
-The current `data/uav_airfoils` import is already populated. On a fresh checkout,
-create it once with:
-
-```bash
-python scripts/import_airfoil_database.py \
-  --config config/workflow.uav.yaml --output-dir data/uav_airfoils --limit 96
-```
+`data/uav_airfoils` holds the 96 pinned source files and their
+`import_manifest.json`; preparation refuses any file whose hash differs from it.
+The one-time importer that built it (AeroSandbox 4.2.10 database, seeded
+selection) was removed after use; it is in git history.
 
 Validation (`--prepare-only`) and the campaign prepare the airfoils and the case
 manifest themselves; there is no separate step-by-step command path.
 
-The importer requires a new or empty destination, preserves original coordinates,
-and records the database version, file hashes, screening decisions and seed in
-`import_manifest.json`. In the prepared import, 2,174 source files were examined,
+The import manifest records the database version, file hashes, screening
+decisions and seed. In the import, 2,174 source files were examined,
 1,876 accepted as screened unique candidates, and 96 selected. Screening checks
 contour validity, thickness, camber and CST fit error; it does not establish
 aerodynamic suitability.

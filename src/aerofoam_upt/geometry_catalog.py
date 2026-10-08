@@ -6,16 +6,13 @@ threshold. They prevent near-duplicate leakage; they are not aerodynamic familie
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
-import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .airfoil import PreparedAirfoil, prepare_airfoil, read_dat
+from .airfoil import PreparedAirfoil, prepare_airfoil
 from .cst import CSTParameters, cosine_spacing
 
 
@@ -41,113 +38,6 @@ def screen_airfoil(
     if not np.all(np.isfinite(airfoil.contour)) or not np.all(np.isfinite(airfoil.cst.vector())):
         raise ValueError("Normalization or CST fitting produced nonfinite values")
     return airfoil
-
-
-def locate_aerosandbox_database() -> tuple[Path, str]:
-    """Locate package data without importing AeroSandbox or its heavy dependencies."""
-    try:
-        dist = importlib.metadata.distribution("aerosandbox")
-    except importlib.metadata.PackageNotFoundError as exc:
-        raise RuntimeError(
-            "AeroSandbox is not installed. Supply --database-dir and --source-version "
-            "for a local pinned copy, or install the optional geometry dependency."
-        ) from exc
-    root = Path(dist.locate_file("aerosandbox/geometry/airfoil/airfoil_database"))
-    if not root.is_dir():
-        raise FileNotFoundError(f"AeroSandbox database was not found at {root}")
-    return root, dist.version
-
-
-def import_database(
-    cfg: dict[str, Any],
-    output_dir: str | Path,
-    *,
-    database_dir: str | Path | None = None,
-    source_version: str | None = None,
-    limit: int = 100,
-    seed: int | None = None,
-) -> Path:
-    """Screen the source, then select a seeded subset of distinct normalized shapes.
-
-    Original .dat bytes are retained so normalization is reproducible. A new,
-    empty output directory is required; existing datasets are never replaced.
-    """
-    if limit < 1:
-        raise ValueError("limit must be positive")
-    if database_dir is None:
-        source_root, installed_version = locate_aerosandbox_database()
-        source_version = source_version or installed_version
-    else:
-        source_root = Path(database_dir).expanduser().resolve()
-        if not source_version:
-            raise ValueError("A local database requires source_version (release or commit)")
-    output = Path(output_dir).expanduser().resolve()
-    if output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Import destination must be empty: {output}")
-    files = sorted(source_root.rglob("*.dat"))
-    if not files:
-        raise FileNotFoundError(f"No .dat files in {source_root}")
-    seed = int(cfg["project"]["random_seed"] if seed is None else seed)
-    accepted: list[dict[str, Any]] = []
-    rejected: list[dict[str, Any]] = []
-    inventory: list[dict[str, str]] = []
-    known_shapes: dict[str, str] = {}
-    for path in files:
-        relative_path = path.relative_to(source_root).as_posix()
-        source_sha = sha256_file(path)
-        inventory.append({"file": relative_path, "sha256": source_sha})
-        record: dict[str, Any] = {"source_file": relative_path, "source_sha256": source_sha}
-        try:
-            name, sections = read_dat(path)
-            foil = screen_airfoil(name, sections, str(path), cfg["airfoils"])
-            digest = geometry_digest(foil.contour)
-            if digest in known_shapes:
-                rejected.append({**record, "reason": "duplicate_normalized_geometry",
-                                 "duplicate_of": known_shapes[digest]})
-                continue
-            known_shapes[digest] = relative_path
-            accepted.append({**record, "name": foil.name, "geometry_sha256": digest,
-                             "max_thickness_over_c": foil.max_thickness,
-                             "max_abs_camber_over_c": foil.max_camber,
-                             "cst_fit_rmse_y_over_c": foil.cst_fit_rmse})
-        except (ValueError, OSError, IndexError, np.linalg.LinAlgError) as exc:
-            rejected.append({**record, "reason": str(exc)})
-    selected = sorted(
-        accepted, key=lambda row: (seeded_key(seed, row["source_file"]), row["source_file"])
-    )[:limit]
-    # Fingerprint the full input snapshot, not only the selected geometries.
-    inventory_sha = hashlib.sha256(
-        json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    report = {
-        "schema_version": 1,
-        "source": {"kind": "aerosandbox_airfoil_database", "version": source_version,
-                   "directory": str(source_root), "inventory_sha256": inventory_sha,
-                   "upstream": "https://github.com/peterdsharpe/AeroSandbox"},
-        "selection": {"method": "seeded_sha256_order_after_screening", "seed": seed,
-                      "requested_limit": limit},
-        "screening": {key: cfg["airfoils"][key] for key in (
-            "points_per_side", "force_sharp_te", "te_close_start_x_over_c",
-            "cst_weights_per_side", "cst_n1", "cst_n2", "min_thickness_over_c",
-            "max_thickness_over_c", "max_abs_camber_over_c", "max_cst_fit_rmse")},
-        "counts": {"source_files": len(files), "accepted_unique": len(accepted),
-                   "selected": len(selected), "rejected": len(rejected)},
-        "selected": selected,
-        "rejected": rejected,
-        "inventory": inventory,
-    }
-    report["screening"]["use_cst_geometry"] = bool(cfg["airfoils"].get("use_cst_geometry", False))
-    output.mkdir(parents=True, exist_ok=True)
-    for row in selected:
-        # Preserve relative names to prevent same-stem collisions.
-        destination = output / row["source_file"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source_root / row["source_file"], destination)
-    report_path = output / "import_manifest.json"
-    report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-    if not selected:
-        raise RuntimeError(f"All source airfoils were rejected; see {report_path}")
-    return report_path
 
 
 def perturbed_cst(parent: CSTParameters, rng: np.random.Generator, sigma: float) -> CSTParameters:
