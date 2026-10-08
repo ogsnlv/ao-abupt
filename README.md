@@ -227,13 +227,14 @@ must also be completed and reviewed before invoking this entry point:
 
 ```bash
 bash scripts/with_environment.sh python scripts/run_pipeline.py \
-  --config work/uav_candidate_154k_domain_pair/workflow.yaml \
+  --config work/uav_candidate_154k_domain_pair/workflow_v5.yaml \
   --training-config work/uav_candidate_154k_domain_pair/training.yaml \
   --root work/uav_run_v5 --validation-root work/uav_validation_v5 \
   --deadline-utc 2026-10-15T00:00:00Z
 ```
 
-It runs validation and then the campaign in one process, under one deadline,
+`workflow_v5.yaml` is `workflow.yaml` with only `project.root` and
+`campaign.validation_gate` moved to fresh v5 roots. It runs validation and then the campaign in one process, under one deadline,
 and launches the campaign only if the validation gate records acceptance for the exact
 configuration and source hashes. `campaign.validation_gate` must point to that
 same file. A prepared plan alone is insufficient. Source/configuration changes
