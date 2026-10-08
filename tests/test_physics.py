@@ -1,5 +1,6 @@
-import pytest
 import math
+
+import pytest
 
 from aerofoam_upt.physics import (
     first_cell_height_for_y_plus,

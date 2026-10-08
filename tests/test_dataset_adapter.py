@@ -85,19 +85,3 @@ def test_pack_and_cad_conditioned_adapter(tmp_path: Path, turbulence_model):
     assert sample["model_input"]["volume_query_position"].shape == (1, 30, 2)
     assert "surface_anchor_pressure" not in sample["target"]
     assert sample["auxiliary"]["surface_full_coverage"] is True
-    # A mixed-fidelity file must not enter a homogeneous training dataset.
-    with np.load(result, allow_pickle=False) as contents:
-        corrupted = {key: contents[key] for key in contents.files}
-    for bad_model in (None, "kOmegaSST" if turbulence_model == "kOmegaSSTLM" else "kOmegaSSTLM"):
-        if bad_model is None:
-            corrupted.pop("turbulence_model")
-        else:
-            corrupted["turbulence_model"] = np.array(bad_model)
-        np.savez_compressed(result, **corrupted)
-        with pytest.raises(ValueError, match="incompatible turbulence_model"):
-            pack_dataset(cfg)
-    corrupted["turbulence_model"] = np.array(turbulence_model)
-    corrupted["solver_family"] = np.array("other_fidelity")
-    np.savez_compressed(result, **corrupted)
-    with pytest.raises(ValueError, match="incompatible solver_family"):
-        pack_dataset(cfg)

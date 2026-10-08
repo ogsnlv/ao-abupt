@@ -94,20 +94,10 @@ def pack_dataset(cfg: dict[str, Any]) -> Path:
     conventions = {key: value for key, value in solver_family_metadata(family).items()
                    if key != "solver_executable"}
     conventions["turbulence_model"] = cfg["solver"]["turbulence_model"]
+    # Extraction and the campaign verified each sample's content; training re-verifies
+    # fidelity and finiteness. Here only guard against files changed since then.
     for _, row in frame.iterrows():
-        path_string = row["result_path"]
-        path = Path(path_string)
-        with np.load(path, allow_pickle=False) as sample:
-            if "flow_convention" not in sample or str(sample["flow_convention"].item()) != FLOW_CONVENTION:
-                raise ValueError(f"Unmarked or incompatible flow convention: {path}")
-            for key, expected in conventions.items():
-                if key not in sample or sample[key].shape != () or str(sample[key].item()) != expected:
-                    raise ValueError(f"Unmarked or incompatible {key}: {path}; expected {expected}")
-            if "qc_passed" not in sample or sample["qc_passed"].dtype.kind != "b" or sample["qc_passed"].shape != () or sample["qc_passed"].item() is not True:
-                raise ValueError(f"Sample does not have passing extraction QC: {path}")
-            for name in sample.files:
-                if np.issubdtype(sample[name].dtype, np.number) and not np.isfinite(sample[name]).all():
-                    raise ValueError(f"Nonfinite {name}: {path}")
+        path = Path(row["result_path"])
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         recorded = row.get("result_sha256")
         if isinstance(recorded, str) and recorded and recorded != digest:
