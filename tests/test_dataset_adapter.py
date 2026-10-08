@@ -9,9 +9,9 @@ from aerofoam_upt.dataset import pack_dataset
 from aerofoam_upt.naca import naca4_coordinates
 
 
-@pytest.mark.parametrize("family", ["compressible_steady_rans", "incompressible_steady_rans"])
 @pytest.mark.parametrize("turbulence_model", ["kOmegaSST", "kOmegaSSTLM"])
-def test_pack_and_cad_conditioned_adapter(tmp_path: Path, family, turbulence_model):
+def test_pack_and_cad_conditioned_adapter(tmp_path: Path, turbulence_model):
+    family = "incompressible_steady_rans"
     root = tmp_path / "work"
     (root / "manifests").mkdir(parents=True)
     (root / "results").mkdir()
@@ -28,8 +28,8 @@ def test_pack_and_cad_conditioned_adapter(tmp_path: Path, family, turbulence_mod
             qc_passed=np.array(True),
             solver_family=np.array(family),
             turbulence_model=np.array(turbulence_model),
-            pressure_convention=np.array("kinematic_gauge" if family.startswith("incompressible") else "absolute_Pa"),
-            wall_shear_convention=np.array("kinematic_m2_s2" if family.startswith("incompressible") else "dynamic_Pa"),
+            pressure_convention=np.array("kinematic_gauge"),
+            wall_shear_convention=np.array("kinematic_m2_s2"),
             geometry_xy=geometry,
             cst_vector=np.linspace(-0.2, 0.2, 18, dtype=np.float32) + i * 0.01,
             condition=np.array([6.0, 0.3, 0.0, 1.0, -3.0], dtype=np.float32),

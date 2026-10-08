@@ -28,10 +28,7 @@ def fidelity_from_schema(schema: dict) -> dict:
     return {"solver_family": family, "pressure_convention": pressure,
             "turbulence_model": turbulence_model,
             "wall_shear_convention": shear,
-            "mach_interpretation": (
-                "Passive atmosphere-derived metadata; solver has no compressibility physics"
-                if family == "incompressible_steady_rans" else "Compressible solver condition"
-            )}
+            "mach_interpretation": "Passive atmosphere-derived metadata; solver has no compressibility physics"}
 
 
 def validate_sample_fidelity(sample, fidelity: dict) -> None:

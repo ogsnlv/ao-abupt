@@ -23,7 +23,6 @@ def catalog_config(tmp_path: Path):
     cfg["airfoils"]["input_dir"] = str(tmp_path / "raw")
     cfg["airfoils"]["naca_codes"] = ["0012", "2412", "4412"]
     cfg["sampling"]["cases_per_airfoil"] = 4
-    cfg["sampling"]["thermodynamic_state"]["pressure_bounds_Pa"] = [100, 2e6]
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(cfg))
     return load_config(path)

@@ -114,7 +114,7 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
     report: dict[str, Any] = {"case_dir": str(case_dir.resolve()), "passed": False, "reasons": []}
     reasons = report["reasons"]
     final_time: float | None = None
-    fidelity = solver_family_metadata(cfg["solver"].get("family", "compressible_steady_rans"))
+    fidelity = solver_family_metadata(cfg["solver"]["family"])
     report.update(fidelity)
     metadata_path = case_dir / "case.json"
     if metadata_path.exists():
@@ -173,8 +173,6 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
                 reasons.append("missing_or_nonfinite_residuals")
             if qc_cfg.get("check_final_residuals", True):
                 for field, threshold in cfg["solver"].get("residual_control", {}).items():
-                    if field == "e" and fidelity["solver_family"] == "incompressible_steady_rans":
-                        continue
                     fields = [key for key in residuals if key == field or
                               (field == "U" and key in {"Ux", "Uy", "Uz"})]
                     if not fields or any(residuals[key] > float(threshold) for key in fields):

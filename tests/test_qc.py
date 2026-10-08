@@ -7,7 +7,7 @@ from aerofoam_upt.qc import evaluate_case, parse_force_coefficients, parse_yplus
 
 
 def _cfg():
-    return {"solver": {"residual_control": {"p": 1e-6, "U": 2e-6}, "convergence": {
+    return {"solver": {"family": "incompressible_steady_rans", "residual_control": {"p": 1e-6, "U": 2e-6}, "convergence": {
         "force_window": 30, "max_relative_std_cl": 0.002,
         "max_relative_std_cd": 0.01, "require_residual_control": True,
     }}}
@@ -20,7 +20,7 @@ def _valid_case(tmp_path: Path):
     rows = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw"]
     rows.extend(f"{i} 0.02 0 0.5 0 -0.02 0" for i in range(1, 41))
     (force_dir / "coefficient.dat").write_text("\n".join(rows))
-    (case / "log.rhoSimpleFoam").write_text(
+    (case / "log.simpleFoam").write_text(
         "trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).\n"
         "Time = 40\nSolving for p, Initial residual = 1e-8, Final residual = 1e-9\n"
         "Solving for Ux, Initial residual = 1e-8, Final residual = 1e-9\n"
@@ -71,7 +71,7 @@ def test_parse_v2512_yplus(tmp_path: Path):
 
 def test_archived_logs_cannot_certify_active_case(tmp_path: Path):
     case = _valid_case(tmp_path)
-    (case / "log.rhoSimpleFoam").rename(case / "log.rhoSimpleFoam.baseline")
+    (case / "log.simpleFoam").rename(case / "log.simpleFoam.baseline")
     report = evaluate_case(case, _cfg())
     assert not report["passed"]
     assert "missing_solver_log" in report["reasons"]
@@ -79,7 +79,7 @@ def test_archived_logs_cannot_certify_active_case(tmp_path: Path):
 
 def test_unfinished_appended_restart_is_not_finished(tmp_path: Path):
     case = _valid_case(tmp_path)
-    with (case / "log.rhoSimpleFoam").open("a") as f:
+    with (case / "log.simpleFoam").open("a") as f:
         f.write("Time = 41\nSolving for p, Initial residual = 0.1, Final residual = 0.01\n")
     report = evaluate_case(case, _cfg())
     assert "solver_not_finished" in report["reasons"]
@@ -121,13 +121,10 @@ def test_force_histories_are_sorted_by_simulation_time(tmp_path: Path):
     assert parsed["Cd"][-2:].tolist() == [0.03, 0.03]
 
 
-def test_incompressible_qc_uses_simplefoam_and_no_energy_equation(tmp_path: Path):
+def test_qc_rejects_case_metadata_with_other_units(tmp_path: Path):
     from aerofoam_upt.physics import solver_family_metadata
     case = _valid_case(tmp_path)
     cfg = _cfg()
-    cfg['solver']['family'] = 'incompressible_steady_rans'
-    cfg['solver']['residual_control']['e'] = 1e-6
-    (case / 'log.rhoSimpleFoam').rename(case / 'log.simpleFoam')
     metadata = solver_family_metadata(cfg['solver']['family'])
     (case / 'case.json').write_text(json.dumps(metadata))
     report = evaluate_case(case, cfg)
@@ -139,7 +136,7 @@ def test_incompressible_qc_uses_simplefoam_and_no_energy_equation(tmp_path: Path
 
 def test_old_convergence_marker_cannot_certify_completed_restart(tmp_path: Path):
     case = _valid_case(tmp_path)
-    with (case / 'log.rhoSimpleFoam').open('a') as stream:
+    with (case / 'log.simpleFoam').open('a') as stream:
         stream.write('Time = 40\nSolving for p, Initial residual = 1e-8, Final residual = 1e-9\n'
                      'Solving for Ux, Initial residual = 1e-8, Final residual = 1e-9\n'
                      'Solving for Uz, Initial residual = 1e-8, Final residual = 1e-9\nEnd\n')

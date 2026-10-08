@@ -91,7 +91,6 @@ def pack_dataset(cfg: dict[str, Any]) -> Path:
         raise ValueError("At least one training geometry is required for normalization")
     sample_hashes = []
     family = cfg["solver"]["family"]
-    incompressible = family == "incompressible_steady_rans"
     conventions = {key: value for key, value in solver_family_metadata(family).items()
                    if key != "solver_executable"}
     conventions["turbulence_model"] = cfg["solver"]["turbulence_model"]
@@ -146,10 +145,7 @@ def pack_dataset(cfg: dict[str, Any]) -> Path:
     schema = {
         "version": 2,
         **conventions,
-        "mach_interpretation": (
-            "Passive atmosphere-derived metadata; solver has no compressibility physics"
-            if incompressible else "Compressible solver condition"
-        ),
+        "mach_interpretation": "Passive atmosphere-derived metadata; solver has no compressibility physics",
         "flow_convention": FLOW_CONVENTION,
         "normalization_fit_split": "train",
         "sample_counts": frame["split"].value_counts().to_dict(),

@@ -63,45 +63,22 @@ boundaryField
 '''
 
 
-def _field_p(row: dict[str, Any], incompressible: bool = False) -> str:
-    p = 0.0 if incompressible else float(row["pressure_Pa"])
-    dimensions = "[0 2 -2 0 0 0 0]" if incompressible else "[1 -1 -2 0 0 0 0]"
-    return _foam_file("volScalarField", "0", "p") + f'''dimensions      {dimensions};
-internalField   uniform {p:.15g};
+def _field_p() -> str:
+    return _foam_file("volScalarField", "0", "p") + '''dimensions      [0 2 -2 0 0 0 0];
+internalField   uniform 0;
 boundaryField
-{{
+{
     freestream
-    {{
+    {
         type            freestreamPressure;
-        freestreamValue uniform {p:.15g};
-    }}
+        freestreamValue uniform 0;
+    }
     aerofoil
-    {{
+    {
         type            zeroGradient;
-    }}
+    }
     #includeEtc "caseDicts/setConstraintTypes"
-}}
-'''
-
-
-def _field_temperature(row: dict[str, Any]) -> str:
-    t = float(row["temperature_K"])
-    return _foam_file("volScalarField", "0", "T") + f'''dimensions      [0 0 0 1 0 0 0];
-internalField   uniform {t:.15g};
-boundaryField
-{{
-    freestream
-    {{
-        type            inletOutlet;
-        inletValue      uniform {t:.15g};
-        value           uniform {t:.15g};
-    }}
-    aerofoil
-    {{
-        type            zeroGradient;
-    }}
-    #includeEtc "caseDicts/setConstraintTypes"
-}}
+}
 '''
 
 
@@ -153,64 +130,6 @@ boundaryField
 '''
 
 
-def _field_alphat() -> str:
-    return _foam_file("volScalarField", "0", "alphat") + '''dimensions      [1 -1 -1 0 0 0 0];
-internalField   uniform 0;
-boundaryField
-{
-    freestream
-    {
-        type            calculated;
-        value           uniform 0;
-    }
-    aerofoil
-    {
-        type            compressible::alphatWallFunction;
-        value           uniform 0;
-    }
-    #includeEtc "caseDicts/setConstraintTypes"
-}
-'''
-
-
-def _thermophysical_properties(row: dict[str, Any], cfg: dict[str, Any]) -> str:
-    thermo = cfg["sampling"]["thermodynamic_state"]
-    # Molecular weight consistent with the configured specific gas constant.
-    mol_weight = 8314.46261815324 / float(thermo["gas_constant_J_kgK"])
-    cp = float(thermo["gamma"]) * float(thermo["gas_constant_J_kgK"]) / (
-        float(thermo["gamma"]) - 1.0
-    )
-    return _foam_file("dictionary", "constant", "thermophysicalProperties") + f'''thermoType
-{{
-    type            hePsiThermo;
-    mixture         pureMixture;
-    transport       sutherland;
-    thermo          hConst;
-    equationOfState perfectGas;
-    specie          specie;
-    energy          sensibleInternalEnergy;
-}}
-
-mixture
-{{
-    specie
-    {{
-        molWeight   {mol_weight:.15g};
-    }}
-    thermodynamics
-    {{
-        Cp          {cp:.15g};
-        Hf          0;
-    }}
-    transport
-    {{
-        As          {float(thermo['sutherland_As']):.15g};
-        Ts          {float(thermo['sutherland_Ts_K']):.15g};
-    }}
-}}
-'''
-
-
 def _turbulence_properties(model: str) -> str:
     return _foam_file("dictionary", "constant", "turbulenceProperties") + f'''simulationType RAS;
 RAS
@@ -249,7 +168,7 @@ functions
 
 
 def _fv_schemes(
-    use_transition: bool, incompressible: bool = False,
+    use_transition: bool,
     turbulence_convection: str | None = None,
     nonorthogonal_correction: str = "limited 0.5",
     gradient_scheme: str = "cellLimited Gauss linear 1",
@@ -264,17 +183,8 @@ def _fv_schemes(
     transition_grads = """
     grad(ReThetat)    $limited;
     grad(gammaInt)    $limited;""" if use_transition else ""
-    energy_divs = "" if incompressible else """
-    energy          bounded Gauss linearUpwind limited;
-    div(phi,e)      $energy;
-    div(phi,K)      $energy;
-    div(phi,Ekp)    $energy;"""
-    pressure_divs = "" if incompressible else """
-    div(phid,p)     Gauss upwind;
-    div((phi|interpolate(rho)),p) bounded Gauss upwind;"""
-    viscous_div = "div((nuEff*dev2(T(grad(U)))))" if incompressible else "div(((rho*nuEff)*dev2(T(grad(U)))))"
-    convection = (("linearUpwind" if incompressible else "upwind")
-                  if turbulence_convection is None else turbulence_convection)
+    viscous_div = "div((nuEff*dev2(T(grad(U)))))"
+    convection = "linearUpwind" if turbulence_convection is None else turbulence_convection
     if convection not in {"upwind", "linearUpwind"}:
         raise ValueError("turbulence_convection must be upwind or linearUpwind")
     turbulence_scheme = "bounded Gauss " + convection
@@ -297,10 +207,10 @@ gradSchemes
 divSchemes
 {{
     default         none;
-    div(phi,U)      bounded Gauss linearUpwind limited;{energy_divs}
+    div(phi,U)      bounded Gauss linearUpwind limited;
     turbulence      {turbulence_scheme};
     div(phi,k)      $turbulence;
-    div(phi,omega)  $turbulence;{transition_divs}{pressure_divs}
+    div(phi,omega)  $turbulence;{transition_divs}
     {viscous_div} Gauss linear;
 }}
 
@@ -326,8 +236,7 @@ wallDist
 
 def _fv_solution(cfg: dict[str, Any], use_transition: bool) -> str:
     residual = cfg["solver"]["residual_control"]
-    incompressible = cfg["solver"]["family"] == "incompressible_steady_rans"
-    consistent = bool(cfg["solver"].get("simple_consistent", incompressible))
+    consistent = bool(cfg["solver"].get("simple_consistent", True))
     linear_tolerance = float(cfg["solver"].get("linear_tolerance", 1e-6))
     pressure_rel_tol = float(cfg["solver"].get("linear_rel_tol", 0.01))
     transport_rel_tol = float(cfg["solver"].get("linear_rel_tol", 0.1))
@@ -340,8 +249,7 @@ def _fv_solution(cfg: dict[str, Any], use_transition: bool) -> str:
     non_orthogonal_correctors = int(cfg["solver"].get("n_non_orthogonal_correctors", 0))
     if non_orthogonal_correctors < 0:
         raise ValueError("n_non_orthogonal_correctors must be non-negative")
-    relaxation = ({"p": 1.0, "rho": 1.0, "U": 0.9, "e": 0.9, "turbulence": 0.9}
-                  if incompressible else {"p": 0.7, "rho": 0.01, "U": 0.3, "e": 0.7, "turbulence": 0.7})
+    relaxation = {"p": 1.0, "U": 0.9, "turbulence": 0.9}
     relaxation.update(cfg["solver"].get("relaxation_factors", {}))
     relaxation = {key: float(value) for key, value in relaxation.items()}
     if any(not 0 < value <= 1 for value in relaxation.values()):
@@ -360,12 +268,6 @@ def _fv_solution(cfg: dict[str, Any], use_transition: bool) -> str:
         f"        {field:<16}{relaxation[field]:.15g};\n"
         for field in transition_fields if field in overrides
     )
-    energy_field = "" if incompressible else "|e"
-    energy_residual = "" if incompressible else f"        e               {float(residual['e']):.15g};\n"
-    energy_relaxation = "" if incompressible else f"        e               {relaxation['e']:.15g};\n"
-    density_relaxation = "" if incompressible else f"        rho             {relaxation['rho']:.15g};\n"
-    pressure_controls = ("    pRefCell        0;\n    pRefValue       0;" if incompressible
-                         else "    pMinFactor      0.1;\n    pMaxFactor      2;")
     extra_residuals = (
         f"        ReThetat       {float(residual['ReThetat']):.15g};\n"
         f"        gammaInt       {float(residual['gammaInt']):.15g};\n"
@@ -393,7 +295,7 @@ def _fv_solution(cfg: dict[str, Any], use_transition: bool) -> str:
         tolerance       {linear_tolerance:.15g};
         relTol          {pressure_rel_tol:.15g};
     }}
-{omega_solver}    "(U|k|omega{energy_field}{extra_fields})"
+{omega_solver}    "(U|k|omega{extra_fields})"
     {{
         solver          PBiCGStab;
         preconditioner  DILU;
@@ -411,9 +313,10 @@ SIMPLE
         U               {float(residual['U']):.15g};
         k               {float(residual['k']):.15g};
         omega           {float(residual['omega']):.15g};
-{energy_residual}{extra_residuals}    }}
+{extra_residuals}    }}
     nNonOrthogonalCorrectors {non_orthogonal_correctors};
-{pressure_controls}
+    pRefCell        0;
+    pRefValue       0;
 }}
 
 relaxationFactors
@@ -421,11 +324,10 @@ relaxationFactors
     fields
     {{
         p               {relaxation['p']:.15g};
-{density_relaxation}    }}
+    }}
     equations
     {{
         U               {relaxation['U']:.15g};
-{energy_relaxation}\
         "({relaxation_group})" {relaxation['turbulence']:.15g};
 {transition_relaxation}\
     }}
@@ -433,28 +335,12 @@ relaxationFactors
 '''
 
 
-def _fv_options() -> str:
-    # Standard startup safeguard from the OpenCFD v2512 rhoSimpleFoam
-    # aerofoilNACA0012 tutorial.
-    return _foam_file("dictionary", "system", "fvOptions") + '''limitT
-{
-    type            limitTemperature;
-    min             101;
-    max             1000;
-    selectionMode   all;
-}
-'''
-
-
 def _functions(row: dict[str, Any], cfg: dict[str, Any]) -> str:
     chord = float(row["chord_m"])
     span = float(cfg["mesh"]["extrusion_thickness_m"])
-    incompressible = cfg["solver"]["family"] == "incompressible_steady_rans"
-    energy_field = "" if incompressible else " e"
-    density_field = "    rho             rhoInf;\n" if incompressible else ""
-    fields = f"(p U{energy_field} k omega)"
+    fields = "(p U k omega)"
     if cfg["solver"]["turbulence_model"] == "kOmegaSSTLM":
-        fields = f"(p U{energy_field} k omega ReThetat gammaInt)"
+        fields = "(p U k omega ReThetat gammaInt)"
     return _foam_file("dictionary", "system", "functions") + f'''forceCoeffs
 {{
     type            forceCoeffs;
@@ -465,7 +351,8 @@ def _functions(row: dict[str, Any], cfg: dict[str, Any]) -> str:
     writeInterval   1;
     patches         (aerofoil);
     log             true;
-{density_field}    rhoInf          {float(row['density_kg_m3']):.15g};
+    rho             rhoInf;
+    rhoInf          {float(row['density_kg_m3']):.15g};
     CofR            ({0.25 * chord:.15g} 0 0);
     liftDir         {_vector(row, 'lift_dir')};
     dragDir         {_vector(row, 'drag_dir')};
@@ -586,17 +473,13 @@ def render_case(
         target_poly.symlink_to(relative, target_is_directory=True)
 
     use_transition = cfg["solver"]["turbulence_model"] == "kOmegaSSTLM"
-    incompressible = cfg["solver"]["family"] == "incompressible_steady_rans"
     _write_field(case_dir / "0" / "U", _field_u(row))
-    _write_field(case_dir / "0" / "p", _field_p(row, incompressible))
-    if not incompressible:
-        _write_field(case_dir / "0" / "T", _field_temperature(row))
+    _write_field(case_dir / "0" / "p", _field_p())
     _write_field(
         case_dir / "0" / "k",
         _field_turbulence_scalar(
             "k", "[0 2 -2 0 0 0 0]", float(row["turbulent_k_m2_s2"]),
-            "fixedValue" if incompressible else "kqRWallFunction",
-            wall_value=0.0 if incompressible else None,
+            "fixedValue", wall_value=0.0,
         ),
     )
     _write_field(
@@ -606,8 +489,6 @@ def render_case(
         ),
     )
     _write_field(case_dir / "0" / "nut", _field_nut())
-    if not incompressible:
-        _write_field(case_dir / "0" / "alphat", _field_alphat())
     if use_transition:
         _write_field(
             case_dir / "0" / "ReThetat",
@@ -620,26 +501,23 @@ def render_case(
             _field_turbulence_scalar("gammaInt", "[]", 1.0, "zeroGradient"),
         )
 
-    if incompressible:
-        nu = float(row["dynamic_viscosity_Pa_s"]) / float(row["density_kg_m3"])
-        _write_field(case_dir / "constant" / "transportProperties",
-                     _foam_file("dictionary", "constant", "transportProperties")
-                     + f"transportModel Newtonian;\nnu [0 2 -1 0 0 0 0] {nu:.15g};\n")
-    else:
-        _write_field(case_dir / "constant" / "thermophysicalProperties", _thermophysical_properties(row, cfg))
+    nu = float(row["dynamic_viscosity_Pa_s"]) / float(row["density_kg_m3"])
+    _write_field(case_dir / "constant" / "transportProperties",
+                 _foam_file("dictionary", "constant", "transportProperties")
+                 + f"transportModel Newtonian;\nnu [0 2 -1 0 0 0 0] {nu:.15g};\n")
     _write_field(
         case_dir / "constant" / "turbulenceProperties",
         _turbulence_properties(cfg["solver"]["turbulence_model"]),
     )
     _write_field(case_dir / "system" / "controlDict", _control_dict(cfg))
     _write_field(case_dir / "system" / "fvSchemes", _fv_schemes(
-        use_transition, incompressible, cfg["solver"].get("turbulence_convection"),
+        use_transition, cfg["solver"].get("turbulence_convection"),
         cfg["solver"].get("nonorthogonal_correction", "limited 0.5"),
         cfg["solver"].get("gradient_scheme", "cellLimited Gauss linear 1"),
     ))
     _write_field(case_dir / "system" / "fvSolution", _fv_solution(cfg, use_transition))
     _write_field(case_dir / "system" / "fvOptions",
-                 _foam_file("dictionary", "system", "fvOptions") if incompressible else _fv_options())
+                 _foam_file("dictionary", "system", "fvOptions"))
     _write_field(case_dir / "system" / "functions", _functions(row, cfg))
     _write_field(case_dir / "system" / "decomposeParDict", _decompose(cfg))
     _write_field(case_dir / "Allrun", _allrun(cfg))
@@ -652,7 +530,7 @@ def render_case(
     case_metadata = dict(row)
     case_metadata.update(solver_family_metadata(cfg["solver"]["family"]))
     case_metadata["turbulence_model"] = cfg["solver"]["turbulence_model"]
-    case_metadata["wall_k_boundary_condition"] = "fixedValue_zero" if incompressible else "kqRWallFunction"
+    case_metadata["wall_k_boundary_condition"] = "fixedValue_zero"
     case_metadata["flow_convention"] = FLOW_CONVENTION
     case_metadata["extrusion_thickness_m"] = float(cfg["mesh"]["extrusion_thickness_m"])
     (case_dir / "case.json").write_text(

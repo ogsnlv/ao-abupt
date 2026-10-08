@@ -108,11 +108,9 @@ def _pressure_and_shear_scales(case: dict[str, Any]) -> tuple[float, float]:
     fidelity = solver_family_metadata(case["solver_family"])
     if any(case.get(key) != value for key, value in fidelity.items()):
         raise ValueError("Case pressure/shear conventions disagree with its solver family")
-    if case["solver_family"] == "incompressible_steady_rans":
-        # Both p and wallShearStress have units m²/s² in simpleFoam. Density
-        # cancels when converting either quantity to an aerodynamic coefficient.
-        return 0.0, 0.5 * float(case["velocity_m_s"]) ** 2
-    return float(case["pressure_Pa"]), float(case["dynamic_pressure_Pa"])
+    # Both p and wallShearStress have units m²/s² in simpleFoam. Density
+    # cancels when converting either quantity to an aerodynamic coefficient.
+    return 0.0, 0.5 * float(case["velocity_m_s"]) ** 2
 
 
 def _sample_volume(

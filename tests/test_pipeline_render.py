@@ -23,8 +23,7 @@ def test_render_pipeline_without_openfoam(tmp_path: Path):
     cfg_data["solver"]["linear_rel_tol"] = 0.01
     cfg_data["solver"]["pressure_smoother"] = "DICGaussSeidel"
     cfg_data["solver"]["n_non_orthogonal_correctors"] = 1
-    cfg_data["solver"]["relaxation_factors"] = {"p": 0.3, "rho": 0.1, "U": 0.7}
-    cfg_data["sampling"]["thermodynamic_state"]["pressure_bounds_Pa"] = [100.0, 2.0e6]
+    cfg_data["solver"]["relaxation_factors"] = {"p": 0.2, "U": 0.7}
     config_path = tmp_path / "workflow.yaml"
     config_path.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
     cfg = load_config(config_path)
@@ -49,23 +48,22 @@ def test_render_pipeline_without_openfoam(tmp_path: Path):
     case_dir = Path(created.iloc[0]["case_dir"])
     assert (case_dir / "0" / "U").exists()
     assert "kOmegaSSTLM" in (case_dir / "constant" / "turbulenceProperties").read_text()
-    assert (case_dir / "constant" / "thermophysicalProperties").exists()
-    assert "application     rhoSimpleFoam;" in (
+    assert (case_dir / "constant" / "transportProperties").exists()
+    assert "application     simpleFoam;" in (
         case_dir / "system" / "controlDict"
     ).read_text()
     assert "type            solverInfo;" in (case_dir / "system" / "functions").read_text()
     assert "forceCoeffs" in (case_dir / "system" / "functions").read_text()
-    assert "limitTemperature" in (case_dir / "system" / "fvOptions").read_text()
     case_metadata = json.loads((case_dir / "case.json").read_text())
     assert case_metadata["turbulence_model"] == "kOmegaSSTLM"
     assert case_metadata["flow_convention"] == "positive_alpha_positive_z_v1"
     assert case_metadata["extrusion_thickness_m"] == cfg["mesh"]["extrusion_thickness_m"]
     assert "-legacy -ascii" in (case_dir / "Allrun").read_text()
-    assert (case_dir / "system" / "fvSolution").read_text().count("tolerance       1e-10;") == 2
+    assert (case_dir / "system" / "fvSolution").read_text().count("tolerance       1e-10;") == 3  # p, omega, regex group
     solution = (case_dir / "system" / "fvSolution").read_text()
     assert "smoother        DICGaussSeidel;" in solution
     assert "nNonOrthogonalCorrectors 1;" in solution
-    assert "rho             0.1;" in solution
+    assert "p               0.2;" in solution
 
     # Replaying rendering must not demote already accepted training samples.
     first_id = str(created.iloc[0]["case_id"])

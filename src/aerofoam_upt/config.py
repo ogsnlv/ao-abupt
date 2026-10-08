@@ -95,7 +95,7 @@ def _validate(cfg: dict[str, Any]) -> None:
         raise ConfigError("cases_per_airfoil must be positive")
     thermo = sampling["thermodynamic_state"]
     for key in ("chord_m", "temperature_K", "pressure_Pa"):
-        if key in thermo and (not math.isfinite(float(thermo[key])) or float(thermo[key]) <= 0):
+        if key not in thermo or not math.isfinite(float(thermo[key])) or float(thermo[key]) <= 0:
             raise ConfigError(f"thermodynamic_state.{key} must be finite and positive")
 
     split = sampling["split_by_airfoil"]
@@ -108,13 +108,12 @@ def _validate(cfg: dict[str, Any]) -> None:
     if int(cfg["airfoils"]["cst_weights_per_side"]) < 3:
         raise ConfigError("Use at least 3 CST weights per side")
 
-    if cfg["solver"]["family"] not in {"compressible_steady_rans", "incompressible_steady_rans"}:
+    if cfg["solver"]["family"] != "incompressible_steady_rans":
         raise ConfigError(
-            "Supported solver families: compressible_steady_rans and incompressible_steady_rans. "
-            "Add a separate template for URANS rather than "
-            "silently mixing model fidelities."
+            "The only supported solver family is incompressible_steady_rans. "
+            "Add a separate template for URANS rather than silently mixing model fidelities."
         )
-    if cfg["solver"]["family"] == "incompressible_steady_rans" and sampling["mach"][1] > 0.2:
+    if sampling["mach"][1] > 0.2:
         raise ConfigError("The incompressible pilot is limited to Mach <= 0.2")
 
     if cfg["solver"]["turbulence_model"] not in {"kOmegaSST", "kOmegaSSTLM"}:

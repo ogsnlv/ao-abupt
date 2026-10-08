@@ -2,7 +2,7 @@ Generate the array files after case creation:
 
 ```bash
 python scripts/make_slurm_array.py \
-  --config config/workflow.yaml \
+  --config config/workflow.example.yaml \
   --openfoam-bashrc /opt/openfoam14/etc/bashrc \
   --partition compute \
   --max-concurrent 32
@@ -16,6 +16,6 @@ the login or post-processing node.
 After the array completes, collect QC without rerunning the CFD cases:
 
 ```bash
-python scripts/05b_collect_qc.py --config config/workflow.yaml
-python scripts/06_extract_cases.py --config config/workflow.yaml
+python scripts/05b_collect_qc.py --config config/workflow.example.yaml
+python scripts/06_extract_cases.py --config config/workflow.example.yaml
 ```

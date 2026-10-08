@@ -60,27 +60,21 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
     thermo = sampling["thermodynamic_state"]
     n_cases = int(sampling["cases_per_airfoil"])
     seed0 = int(cfg["project"]["random_seed"])
-    pressure_min, pressure_max = map(float, thermo["pressure_bounds_Pa"])
-    fixed_pressure = thermo.get("pressure_Pa")
-    mode = "fixed_atmosphere_re_to_mach" if fixed_pressure is not None else "independent_re_mach"
-    mach_per_re = None
-    if fixed_pressure is not None:
-        fixed_pressure = float(fixed_pressure)
-        temperature = float(thermo["temperature_K"])
-        gas_constant = float(thermo["gas_constant_J_kgK"])
-        density = fixed_pressure / (gas_constant * temperature)
-        sound_speed = np.sqrt(float(thermo["gamma"]) * gas_constant * temperature)
-        mu = sutherland_dynamic_viscosity(temperature, float(thermo["sutherland_As"]),
-                                          float(thermo["sutherland_Ts_K"]))
-        mach_per_re = mu / (density * float(thermo["chord_m"]) * sound_speed)
-        derived_mach = np.asarray(sampling["reynolds"], dtype=float) * mach_per_re
-        if not pressure_min <= fixed_pressure <= pressure_max:
-            raise ValueError("Fixed pressure_Pa must lie inside pressure_bounds_Pa")
-        if derived_mach[0] < sampling["mach"][0] or derived_mach[1] > sampling["mach"][1]:
-            raise ValueError(
-                f"At fixed atmosphere the full Re interval requires Mach {derived_mach.tolist()}, "
-                "outside sampling.mach; adjust the configured Re or Mach bounds."
-            )
+    # Fixed atmosphere: Re alone sets speed, so Mach is derived passive metadata.
+    mode = "fixed_atmosphere_re_to_mach"
+    temperature = float(thermo["temperature_K"])
+    gas_constant = float(thermo["gas_constant_J_kgK"])
+    density = float(thermo["pressure_Pa"]) / (gas_constant * temperature)
+    sound_speed = np.sqrt(float(thermo["gamma"]) * gas_constant * temperature)
+    mu = sutherland_dynamic_viscosity(temperature, float(thermo["sutherland_As"]),
+                                      float(thermo["sutherland_Ts_K"]))
+    mach_per_re = mu / (density * float(thermo["chord_m"]) * sound_speed)
+    derived_mach = np.asarray(sampling["reynolds"], dtype=float) * mach_per_re
+    if derived_mach[0] < sampling["mach"][0] or derived_mach[1] > sampling["mach"][1]:
+        raise ValueError(
+            f"At fixed atmosphere the full Re interval requires Mach {derived_mach.tolist()}, "
+            "outside sampling.mach; adjust the configured Re or Mach bounds."
+        )
 
     metadata_rows = [json.loads(path.read_text(encoding="utf-8")) for path in metadata_files]
     contours = []
@@ -93,81 +87,51 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
     )
 
     rows: list[dict[str, Any]] = []
-    rejected = 0
     for metadata_path, metadata in zip(metadata_files, metadata_rows):
         airfoil_id = metadata["airfoil_id"]
         group_id = groups[airfoil_id]
         split = split_for_airfoil(group_id, sampling["split_by_airfoil"])
 
-        # Scramble independently per geometry. Draw extra points because the
-        # p_inf filter couples Re and Ma.
-        sampler = qmc.Sobol(d=3 if fixed_pressure is not None else 4, scramble=True,
-                            seed=seeded_key(seed0, airfoil_id))
-        accepted = 0
+        # Scramble independently per geometry; columns are Re, alpha and Tu.
+        sampler = qmc.Sobol(d=3, scramble=True, seed=seeded_key(seed0, airfoil_id))
         batch_power = max(4, int(np.ceil(np.log2(max(n_cases * 2, 16)))))
-        draw_offset = 0
-        while accepted < n_cases:
-            unit = sampler.random_base2(m=batch_power) if draw_offset == 0 else sampler.random(2**batch_power)
-            draw_offset += len(unit)
-            re_values = _scale_unit(unit[:, 0], sampling["reynolds"], sampling["reynolds_scale"])
-            if mach_per_re is None:
-                ma_values = _scale_unit(unit[:, 1], sampling["mach"], "linear")
-                alpha_column, turbulence_column = 2, 3
-            else:
-                ma_values = re_values * mach_per_re
-                alpha_column, turbulence_column = 1, 2
-            alpha_values = _scale_unit(unit[:, alpha_column], sampling["alpha_deg"], "linear")
-            tu_values = _scale_unit(
-                unit[:, turbulence_column], sampling["turbulence_intensity"], sampling["turbulence_scale"]
+        unit = sampler.random_base2(m=batch_power)[:n_cases]
+        re_values = _scale_unit(unit[:, 0], sampling["reynolds"], sampling["reynolds_scale"])
+        alpha_values = _scale_unit(unit[:, 1], sampling["alpha_deg"], "linear")
+        tu_values = _scale_unit(unit[:, 2], sampling["turbulence_intensity"], sampling["turbulence_scale"])
+        for condition_index, (re, alpha, tu) in enumerate(zip(re_values, alpha_values, tu_values)):
+            state = state_from_re_ma(
+                reynolds=float(re),
+                mach=float(re * mach_per_re),
+                alpha_deg=float(alpha),
+                turbulence_intensity=float(tu),
+                turbulent_length_scale_over_c=float(sampling["turbulent_length_scale_over_c"]),
+                chord_m=float(thermo["chord_m"]),
+                temperature_K=temperature,
+                gamma=float(thermo["gamma"]),
+                gas_constant_J_kgK=gas_constant,
+                sutherland_As=float(thermo["sutherland_As"]),
+                sutherland_Ts_K=float(thermo["sutherland_Ts_K"]),
             )
-
-            for re, ma, alpha, tu in zip(re_values, ma_values, alpha_values, tu_values):
-                state = state_from_re_ma(
-                    reynolds=float(re),
-                    mach=float(ma),
-                    alpha_deg=float(alpha),
-                    turbulence_intensity=float(tu),
-                    turbulent_length_scale_over_c=float(sampling["turbulent_length_scale_over_c"]),
-                    chord_m=float(thermo["chord_m"]),
-                    temperature_K=float(thermo["temperature_K"]),
-                    gamma=float(thermo["gamma"]),
-                    gas_constant_J_kgK=float(thermo["gas_constant_J_kgK"]),
-                    sutherland_As=float(thermo["sutherland_As"]),
-                    sutherland_Ts_K=float(thermo["sutherland_Ts_K"]),
-                )
-                if not pressure_min <= state.pressure_Pa <= pressure_max:
-                    rejected += 1
-                    continue
-
-                state_dict = state.as_dict()
-                case_id = _case_id(airfoil_id, state_dict)
-                row: dict[str, Any] = {
-                    "case_id": case_id,
-                    "airfoil_id": airfoil_id,
-                    "airfoil_name": metadata["name"],
-                    "airfoil_dir": str(metadata_path.parent.resolve()),
-                    "split": split,
-                    "geometry_group": group_id,
-                    "sampling_mode": mode,
-                    "condition_index": accepted,
-                    "status": "planned",
-                }
-                for key, value in state_dict.items():
-                    if isinstance(value, (tuple, list)):
-                        for i, component in enumerate(value):
-                            row[f"{key}_{i}"] = component
-                    else:
-                        row[key] = value
-                rows.append(row)
-                accepted += 1
-                if accepted >= n_cases:
-                    break
-
-            if draw_offset > 2**20 and accepted < n_cases:
-                raise RuntimeError(
-                    "Pressure bounds reject too much of the requested Re/Ma domain. "
-                    "Widen pressure_bounds_Pa or change the thermodynamic sampling model."
-                )
+            state_dict = state.as_dict()
+            row: dict[str, Any] = {
+                "case_id": _case_id(airfoil_id, state_dict),
+                "airfoil_id": airfoil_id,
+                "airfoil_name": metadata["name"],
+                "airfoil_dir": str(metadata_path.parent.resolve()),
+                "split": split,
+                "geometry_group": group_id,
+                "sampling_mode": mode,
+                "condition_index": condition_index,
+                "status": "planned",
+            }
+            for key, value in state_dict.items():
+                if isinstance(value, (tuple, list)):
+                    for i, component in enumerate(value):
+                        row[f"{key}_{i}"] = component
+                else:
+                    row[key] = value
+            rows.append(row)
 
     frame = pd.DataFrame(rows)
     manifest_path = paths["manifests"] / "cases.csv"
@@ -195,7 +159,6 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
     summary = {
         "airfoils": len(metadata_files),
         "cases": len(frame),
-        "rejected_by_pressure_filter": rejected,
         "sampling_mode": mode,
         "random_seed": seed0,
         "sobol_seed_method": "sha256(project_seed|airfoil_id)_first_32_bits",

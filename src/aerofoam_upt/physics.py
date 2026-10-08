@@ -8,15 +8,10 @@ FLOW_CONVENTION = "positive_alpha_positive_z_v1"
 
 
 def solver_family_metadata(family: str) -> dict[str, str]:
-    conventions = {
-        "compressible_steady_rans": ("rhoSimpleFoam", "absolute_Pa", "dynamic_Pa"),
-        "incompressible_steady_rans": ("simpleFoam", "kinematic_gauge", "kinematic_m2_s2"),
-    }
-    if family not in conventions:
+    if family != "incompressible_steady_rans":
         raise ValueError(f"Unsupported solver family: {family}")
-    executable, pressure, shear = conventions[family]
-    return {"solver_family": family, "solver_executable": executable,
-            "pressure_convention": pressure, "wall_shear_convention": shear}
+    return {"solver_family": family, "solver_executable": "simpleFoam",
+            "pressure_convention": "kinematic_gauge", "wall_shear_convention": "kinematic_m2_s2"}
 
 
 @dataclass(frozen=True)

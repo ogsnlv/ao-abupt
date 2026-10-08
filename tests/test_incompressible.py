@@ -17,7 +17,6 @@ def test_incompressible_case_uses_native_units_and_low_re_wall(tmp_path):
     cfg['solver'].update(turbulence_convection='upwind',
                          nonorthogonal_correction='corrected',
                          gradient_scheme='Gauss linear')
-    cfg['solver']['residual_control'].pop('e')
     thermo = cfg['sampling']['thermodynamic_state']
     row = state_from_re_ma(500000, .07, 4, .001, .01, **{
         key: thermo[key] for key in ('chord_m', 'temperature_K', 'gamma',
@@ -52,19 +51,15 @@ def test_incompressible_case_uses_native_units_and_low_re_wall(tmp_path):
         assert metadata[key] == value
 
 
-def test_kinematic_and_dynamic_fields_give_identical_coefficients():
-    rho, u, p_inf = 1.225, 24., 101325.
+def test_kinematic_fields_give_dynamic_coefficients():
+    rho, u = 1.225, 24.
     dynamic_delta_p = np.array([-200., 50.])
     dynamic_shear = np.array([1., -2.])
-    common = dict(velocity_m_s=u, pressure_Pa=p_inf, dynamic_pressure_Pa=.5*rho*u*u)
-    compressed = dict(common, **solver_family_metadata('compressible_steady_rans'))
-    incompressible = dict(common, **solver_family_metadata('incompressible_steady_rans'))
-    p_ref, scale = _pressure_and_shear_scales(compressed)
-    cp = (p_inf + dynamic_delta_p - p_ref) / scale
-    ctau = dynamic_shear / scale
+    q = .5 * rho * u * u
+    incompressible = dict(velocity_m_s=u, **solver_family_metadata('incompressible_steady_rans'))
     inc_ref, inc_scale = _pressure_and_shear_scales(incompressible)
-    assert np.allclose(cp, (dynamic_delta_p/rho-inc_ref)/inc_scale)
-    assert np.allclose(ctau, (dynamic_shear/rho)/inc_scale)
+    assert np.allclose(dynamic_delta_p / q, (dynamic_delta_p/rho-inc_ref)/inc_scale)
+    assert np.allclose(dynamic_shear / q, (dynamic_shear/rho)/inc_scale)
     incompressible['wall_shear_convention'] = 'dynamic_Pa'
     with pytest.raises(ValueError, match='conventions disagree'):
         _pressure_and_shear_scales(incompressible)
@@ -72,23 +67,22 @@ def test_kinematic_and_dynamic_fields_give_identical_coefficients():
 
 def test_explicit_turbulence_convection_is_validated_and_rendered():
     from aerofoam_upt.case import _fv_schemes
-    default_inc = _fv_schemes(True, True)
+    default_inc = _fv_schemes(True)
     assert 'turbulence      bounded Gauss linearUpwind limited;' in default_inc
-    upwind = _fv_schemes(True, True, 'upwind')
+    upwind = _fv_schemes(True, 'upwind')
     assert 'turbulence      bounded Gauss upwind;' in upwind
     # Momentum accuracy and all other discretization choices stay unchanged.
     assert upwind == default_inc.replace(
         'turbulence      bounded Gauss linearUpwind limited;',
         'turbulence      bounded Gauss upwind;')
-    assert 'turbulence      bounded Gauss upwind;' in _fv_schemes(True, False)
     with pytest.raises(ValueError, match='turbulence_convection'):
-        _fv_schemes(True, True, 'typo')
+        _fv_schemes(True, 'typo')
 
 
 def test_transition_relaxation_overrides_preserve_other_equations():
     from aerofoam_upt.case import _fv_solution
     cfg = load_config(Path(__file__).resolve().parents[1] / 'config/workflow.example.yaml')
-    cfg['solver']['family'] = 'incompressible_steady_rans'
+    cfg['solver']['relaxation_factors'] = {}
     baseline = _fv_solution(cfg, True)
     assert '"(k|omega|ReThetat|gammaInt)" 0.9;' in baseline
     cfg['solver']['relaxation_factors'] = {'ReThetat': .2, 'gammaInt': .2}
@@ -105,13 +99,13 @@ def test_transition_relaxation_overrides_preserve_other_equations():
 
 def test_nonorthogonal_correction_is_explicit_and_validated():
     from aerofoam_upt.case import _fv_schemes
-    baseline = _fv_schemes(True, True, 'upwind')
-    corrected = _fv_schemes(True, True, 'upwind', 'corrected')
+    baseline = _fv_schemes(True, 'upwind')
+    corrected = _fv_schemes(True, 'upwind', 'corrected')
     assert 'default         Gauss linear corrected;' in corrected
     assert 'default         corrected;' in corrected
     assert corrected == baseline.replace('limited 0.5', 'corrected')
     with pytest.raises(ValueError, match='nonorthogonal_correction'):
-        _fv_schemes(True, True, 'upwind', 'uncorrected')
+        _fv_schemes(True, 'upwind', 'uncorrected')
 
 
 def test_gradient_scheme_reproduces_converged_naca_dictionary():
@@ -120,10 +114,10 @@ def test_gradient_scheme_reproduces_converged_naca_dictionary():
     # classical SIMPLE, native Gauss gradients, upwind turbulence, corrected
     # nonorthogonal terms. That case met unchanged residual/force/y+ gates.
     expected = (Path(__file__).parent / 'fixtures/fvSchemes.naca_classic_unlimited').read_text()
-    rendered = _fv_schemes(True, True, 'upwind', 'corrected', 'Gauss linear')
+    rendered = _fv_schemes(True, 'upwind', 'corrected', 'Gauss linear')
     assert rendered == expected
-    default = _fv_schemes(True, True, 'upwind', 'corrected')
+    default = _fv_schemes(True, 'upwind', 'corrected')
     assert default.replace('limited         cellLimited Gauss linear 1;',
                            'limited         Gauss linear;') == expected
     with pytest.raises(ValueError, match='gradient_scheme'):
-        _fv_schemes(True, True, 'upwind', 'corrected', 'typo')
+        _fv_schemes(True, 'upwind', 'corrected', 'typo')

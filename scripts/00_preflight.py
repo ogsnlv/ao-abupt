@@ -36,8 +36,7 @@ def main() -> int:
     print(f"Work root:     {cfg['project']['root']}")
     print(f"Airfoil input: {cfg['airfoils']['input_dir']}")
 
-    solver = "simpleFoam" if cfg["solver"]["family"] == "incompressible_steady_rans" else "rhoSimpleFoam"
-    missing = [name for name in (*REQUIRED_OPENFOAM_COMMANDS, solver) if shutil.which(name) is None]
+    missing = [name for name in (*REQUIRED_OPENFOAM_COMMANDS, "simpleFoam") if shutil.which(name) is None]
     if missing:
         print("Missing OpenFOAM commands: " + ", ".join(missing), file=sys.stderr)
         return 0 if args.allow_no_openfoam else 2

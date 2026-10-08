@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one NACA4412 steady-RANS case: Re, Mach, alpha [deg], Tu [fraction].
+# Run one NACA4412 steady-RANS case: Re, alpha [deg], Tu [fraction]. Mach follows from Re at fixed atmosphere.
 set -o pipefail
 
 cd "$(dirname "$0")"
@@ -17,18 +17,17 @@ mkdir -p "$(dirname "$CONFIG")"
 
 # Tiny nonzero intervals satisfy the campaign sampler while representing one
 # prescribed operating point to approximately 12 significant digits.
-"$PYTHON" - "$CONFIG" "${1:-1.0e6}" "${2:-0.15}" "${3:-4.0}" "${4:-0.001}" "${MPI_RANKS:-4}" <<'PY'
+"$PYTHON" - "$CONFIG" "${1:-1.0e6}" "${2:-4.0}" "${3:-0.001}" "${MPI_RANKS:-4}" <<'PY'
 import sys, yaml
 
-path, re, ma, alpha, tu, ranks = sys.argv[1:]
-with open("config/workflow.yaml", encoding="utf-8") as stream:
+path, re, alpha, tu, ranks = sys.argv[1:]
+with open("config/workflow.example.yaml", encoding="utf-8") as stream:
     cfg = yaml.safe_load(stream)
 cfg["project"]["root"] = "work/naca4412_single"
 cfg["airfoils"]["input_dir"] = "work/naca4412_single/no_raw_airfoils"
 cfg["airfoils"]["naca_codes"] = ["4412"]
 cfg["sampling"]["cases_per_airfoil"] = 1
-for key, value in (("reynolds", re), ("mach", ma), ("alpha_deg", alpha),
-                   ("turbulence_intensity", tu)):
+for key, value in (("reynolds", re), ("alpha_deg", alpha), ("turbulence_intensity", tu)):
     value = float(value)
     delta = max(abs(value), 1.0) * 1e-12
     cfg["sampling"][key] = [value, value + delta]
