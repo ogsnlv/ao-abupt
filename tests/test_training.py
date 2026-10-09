@@ -218,12 +218,66 @@ def test_actual_upstream_train_resume_and_heldout_metrics(tmp_path):
     assert right["fidelity"]["solver_family"] == "incompressible_steady_rans"
     assert right["fidelity"]["turbulence_model"] == "kOmegaSSTLM"
     assert left["run_info"]["upstream_commit"] == "2211068fd58600c52ed38de692f020e2d2b7c987"
+    assert right["training_source_sha256"] == right["run_info"]["training_source_sha256"]
+    assert right["training_configuration_sha256"] == completed["training_configuration_sha256"]
+    assert completed["training_source_sha256"] == right["training_source_sha256"]
     # An otherwise valid checkpoint cannot advertise a different closure model.
     right["fidelity"] = dict(right["fidelity"], turbulence_model="kOmegaSST")
     invalid_checkpoint = tmp_path / "resumed/wrong_model.pt"
     torch.save(right, invalid_checkpoint)
     with pytest.raises(ValueError, match="checkpoint fidelity differs"):
         run_training(paused, resume=invalid_checkpoint)
+
+
+def test_resume_rejects_changed_training_identity_and_legacy_checkpoints(tmp_path, monkeypatch):
+    from aerofoam_upt import campaign
+
+    pytest.importorskip("torch_geometric")
+    pytest.importorskip("torch_scatter")
+    pytest.importorskip("torch_cluster")
+    torch.set_num_threads(2)
+    config = tiny_config(make_dataset(tmp_path / "data"), tmp_path / "model")
+    first = run_training(config, epochs_this_run=1)
+    output = Path(config["output_dir"])
+    checkpoint = output / "last.pt"
+    saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
+    recorded = json.loads((output / "run_info.json").read_text())
+    assert saved["format_version"] == 3
+    assert recorded["training_source_sha256"] == first["training_source_sha256"]
+    assert recorded["training_configuration_sha256"] == saved["training_configuration_sha256"]
+    committed = {path.name: path.read_bytes() for path in output.iterdir()}
+
+    changed_sources = dict(saved["training_source_sha256"])
+    changed_sources["ab_upt/model_2d_conditioned.py"] = "changed implementation"
+    with monkeypatch.context() as changed:
+        changed.setattr(campaign, "_training_source_hashes", lambda: changed_sources)
+        with pytest.raises(ValueError, match="implementation differs.*new output root and retrain"):
+            run_training(config, resume=checkpoint)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == committed
+
+    legacy = dict(saved, format_version=2)
+    legacy.pop("training_source_sha256")
+    legacy_path = tmp_path / "legacy.pt"
+    torch.save(legacy, legacy_path)
+    # A companion best checkpoint exists, so schema rejection is the reason.
+    torch.save(saved, tmp_path / "best.pt")
+    with pytest.raises(ValueError, match="checkpoint schema.*new output root and retrain"):
+        run_training(config, resume=legacy_path)
+
+    changed_config = dict(config, loss={"coefficient_weight": 0.02})
+    with pytest.raises(ValueError, match="configuration or train normalization differs"):
+        run_training(changed_config, resume=checkpoint)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == committed
+
+    # last.pt alone is insufficient when the selected best model was trained
+    # with different code, even though the dataset and settings still match.
+    best_path = output / "best.pt"
+    best = torch.load(best_path, weights_only=False, map_location="cpu")
+    torch.save(dict(best, training_source_sha256=changed_sources), best_path)
+    with pytest.raises(ValueError, match="implementation differs"):
+        run_training(config, resume=checkpoint)
+    best_path.write_bytes(committed["best.pt"])
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == committed
 
 
 def test_early_stopping_survives_planned_pauses_and_tests_best_once(tmp_path, monkeypatch):

@@ -1,9 +1,0 @@
-base: workflow.e387_incompressible.yaml
-project:
-  root: work/e387_incompressible_relaxed
-solver:
-  simple_consistent: false
-  relaxation_factors:
-    p: 0.3
-    U: 0.5
-    turbulence: 0.5

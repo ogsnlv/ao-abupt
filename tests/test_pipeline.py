@@ -35,7 +35,8 @@ def pipeline(tmp_path, monkeypatch):
         return {"stage": "complete", "training_output": "model"}
 
     monkeypatch.setattr(module, "load_config", lambda _: cfg)
-    monkeypatch.setattr(module, "_source_hashes", lambda: {"solver.py": "pinned"})
+    monkeypatch.setattr(module, "_cfd_source_hashes", lambda: {"solver.py": "pinned"})
+    monkeypatch.setattr(module, "_training_source_hashes", lambda: {"training.py": "pinned"})
     monkeypatch.setattr(module, "run_validation", validate)
     monkeypatch.setattr(module, "run_campaign", campaign)
     args = ["--config", str(config), "--training-config", str(training),
@@ -108,6 +109,16 @@ def test_resume_provenance_change_rejected_before_any_stage(pipeline, monkeypatc
     monkeypatch.setattr(module, "run_validation", lambda *_a, **_k: pytest.fail("must not run changed inputs"))
     with pytest.raises(RuntimeError, match="Pipeline inputs changed"):
         module.main(args)
+
+
+def test_legacy_pipeline_plan_rejected_before_any_stage(pipeline):
+    module, args, _, _, root, calls = pipeline
+    directory = root / "run"
+    directory.mkdir()
+    (directory / "pipeline_plan.json").write_text(json.dumps({"provenance": {"source_sha256": {}}}))
+    with pytest.raises(RuntimeError, match="Unsupported pipeline plan schema.*revalidate"):
+        module.main(args)
+    assert calls["validation"] == calls["campaign"] == []
 
 
 def test_second_launcher_is_refused_while_lock_is_held(pipeline):

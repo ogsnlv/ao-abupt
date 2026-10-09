@@ -1,6 +1,0 @@
-# Diagnostic only: rendered fvSchemes uses corrected Laplacian/snGrad; see diagnostic_provenance.json.
-base: workflow.incompressible_sst_control.yaml
-project:
-  root: work/uav_incompressible_sst_corrected
-solver:
-  max_iterations: 2600

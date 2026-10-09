@@ -13,7 +13,7 @@ from aerofoam_upt.config import ConfigError, config_sha256, load_config, read_co
     (lambda cfg: cfg["mesh"].update(quality_policy="strict"), "quality_policy"),
 ])
 def test_only_fixed_atmosphere_incompressible_configs_load(tmp_path, edit, message):
-    cfg = read_config(Path(__file__).parents[1] / "config/workflow.example.yaml")
+    cfg = read_config(Path(__file__).parent / "fixtures/workflow.minimal.yaml")
     edit(cfg)
     path = tmp_path / "workflow.yaml"
     path.write_text(yaml.safe_dump(cfg))

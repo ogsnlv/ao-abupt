@@ -1,5 +1,5 @@
 project:
-  root: work/uav_campaign
+  root: work/uav_campaign_c1m
   random_seed: 20261001
   openfoam_version: OpenCFD OpenFOAM v2512
 airfoils:
@@ -26,12 +26,13 @@ airfoils:
 sampling:
   cases_per_airfoil: 16
   reynolds:
-  - 200000.0
-  - 1000000.0
+  - 150000.0
+  - 1500000.0
   reynolds_scale: log
   mach:
-  - 0.02
-  - 0.16
+  # Guard for derived Mach at the fixed atmosphere and 1 m reference chord.
+  - 0.005
+  - 0.08
   alpha_deg:
   - -4.0
   - 10.0
@@ -41,7 +42,7 @@ sampling:
   turbulence_scale: log
   turbulent_length_scale_over_c: 0.01
   thermodynamic_state:
-    chord_m: 0.3
+    chord_m: 1.0
     temperature_K: 288.15
     gamma: 1.4
     gas_constant_J_kgK: 287.05
@@ -64,9 +65,8 @@ mesh:
   wake_cells: 200
   upstream_cells: 140
   radial_cells: 100
-  # Legacy unused setting: actual wall-normal grading is derived from first-cell
-  # height, domain size and radial_cells; see each mesh_parameters.json.
-  radial_growth_ratio: 1.12
+  # Wall-normal grading follows first-cell height, domain size and radial_cells;
+  # see each mesh_parameters.json.
   leading_surface_grading: 0.015
   leading_farfield_grading: 20
   trailing_grading: 5
@@ -167,7 +167,7 @@ campaign:
   minimum_samples_for_training: 100
   minimum_geometries_per_split: 3
   retain_raw_case_ids: []
-  validation_gate: work/uav_validation_v2/validation_gate.json
+  validation_gate: work/uav_validation_c1m/validation_gate.json
   training_reserve_hours: 36
 
 # Longer validation caps allow the independently refined grid to settle.

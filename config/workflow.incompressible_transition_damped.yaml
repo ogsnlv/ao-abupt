@@ -1,7 +1,0 @@
-base: workflow.incompressible_upwind.yaml
-project:
-  root: work/uav_incompressible_transition_damped
-solver:
-  relaxation_factors:
-    ReThetat: 0.2
-    gammaInt: 0.2

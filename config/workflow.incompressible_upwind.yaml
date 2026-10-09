@@ -1,5 +1,0 @@
-base: workflow.incompressible_pilot.yaml
-project:
-  root: work/uav_incompressible_upwind
-solver:
-  turbulence_convection: upwind

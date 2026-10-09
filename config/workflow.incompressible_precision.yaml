@@ -1,6 +1,0 @@
-base: workflow.incompressible_pilot.yaml
-project:
-  root: work/uav_incompressible_precision
-solver:
-  linear_tolerance: 1.0e-11
-  turbulence_convection: upwind

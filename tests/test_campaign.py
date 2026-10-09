@@ -1,6 +1,7 @@
 """Interruption and resume contracts; no OpenFOAM executable is used."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -56,10 +57,14 @@ def campaign_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(campaign, "pack_dataset", lambda _cfg: paths["dataset"])
     source_hashes = {"source.py": "stable-fixture-source"}
     monkeypatch.setattr(campaign, "_snapshot_sources", lambda _root: source_hashes.copy())
-    monkeypatch.setattr(campaign, "_source_hashes", lambda: source_hashes.copy())
-    gate.write_text(json.dumps({"pilot_accepted": True,
+    monkeypatch.setattr(campaign, "_cfd_source_hashes", lambda: source_hashes.copy())
+    monkeypatch.setattr(campaign, "_training_source_hashes", lambda: {"training.py": "stable"})
+    monkeypatch.setattr(campaign, "_validation_reference_hashes", lambda: {"reference.csv": "stable"})
+    gate.write_text(json.dumps({"schema_version": campaign.SOURCE_IDENTITY_SCHEMA_VERSION,
+                              "pilot_accepted": True,
                               "base_config_sha256": config_sha256(config_path),
-                              "source_sha256": source_hashes.copy()}))
+                              "cfd_source_sha256": source_hashes.copy(),
+                              "reference_sha256": {"reference.csv": "stable"}}))
 
     def render(row, case, _mesh, _cfg):
         case.mkdir(parents=True)
@@ -116,19 +121,86 @@ def test_accepted_sample_is_durable_before_cleanup_and_resume_does_not_rerun_it(
     monkeypatch.setattr(campaign, "_prune_transient_outputs", interrupted_cleanup)
     with pytest.raises(RuntimeError, match="simulated interruption"):
         campaign.run_campaign(str(fixture["config_path"]))
-    assert not (fixture["paths"]["root"] / ".campaign.lock").exists()
+    lock = fixture["paths"]["root"] / ".campaign.lock"
+    inode = lock.stat().st_ino
+    with lock.open("a+") as released:
+        fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
     first_case = interrupted_case[0]
     monkeypatch.setattr(campaign, "_prune_transient_outputs", original_cleanup)
     status = campaign.run_campaign(str(fixture["config_path"]))
     assert status["stage"] == "dataset_ready"
+    assert lock.stat().st_ino == inode
     assert fixture["run_counts"][first_case] == 1
     committed = pd.read_csv(fixture["manifest"])
     assert set(committed.status) == {"extracted"}
     assert all(Path(path).is_file() for path in committed.result_path)
     # Provenance drift must not be mistaken for an unchanged-source resume.
     fixture["source_hashes"]["source.py"] = "changed-source"
-    with pytest.raises(RuntimeError, match="Source.*changed"):
+    with pytest.raises(RuntimeError, match="CFD source.*changed"):
         campaign.run_campaign(str(fixture["config_path"]))
+
+
+@pytest.mark.parametrize("change", ["configuration", "reference", "legacy_gate"])
+def test_campaign_admission_checks_current_validation_inputs(campaign_fixture, monkeypatch, change):
+    fixture = campaign_fixture
+    monkeypatch.setattr(campaign, "prepare_airfoils", lambda _: pytest.fail("invalid gate admitted CFD"))
+    if change == "configuration":
+        fixture["config_path"].write_text("test_configuration: 2\n")
+        error = "does not match the campaign configuration"
+    elif change == "reference":
+        monkeypatch.setattr(campaign, "_validation_reference_hashes", lambda: {"reference.csv": "changed"})
+        error = "Validation reference inputs changed"
+    else:
+        path = Path(fixture["config"]["campaign"]["validation_gate"])
+        gate = json.loads(path.read_text())
+        gate.pop("schema_version")
+        path.write_text(json.dumps(gate))
+        error = "Unsupported validation gate schema.*revalidate"
+    with pytest.raises(RuntimeError, match=error):
+        campaign.run_campaign(str(fixture["config_path"]))
+
+
+def test_legacy_campaign_plan_is_explicitly_rejected(campaign_fixture, monkeypatch):
+    fixture = campaign_fixture
+    path = fixture["paths"]["root"] / "campaign_plan.json"
+    path.write_text(json.dumps({"source_sha256": {}}))
+    monkeypatch.setattr(campaign, "prepare_airfoils", lambda _: pytest.fail("legacy plan admitted CFD"))
+    with pytest.raises(RuntimeError, match="Unsupported campaign plan schema.*revalidate"):
+        campaign.run_campaign(str(fixture["config_path"]))
+
+
+def test_campaign_lock_excludes_second_launcher_and_keeps_inode(campaign_fixture):
+    fixture = campaign_fixture
+    lock = fixture["paths"]["root"] / ".campaign.lock"
+    with lock.open("a+") as held:
+        inode = lock.stat().st_ino
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="Another campaign process owns"):
+            campaign.run_campaign(str(fixture["config_path"]))
+        assert lock.stat().st_ino == inode
+    assert campaign.run_campaign(str(fixture["config_path"]))["stage"] == "dataset_ready"
+    assert lock.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("change", ["implementation", "configuration"])
+def test_training_inputs_changed_during_cfd_withhold_training(campaign_fixture, monkeypatch, change):
+    fixture = campaign_fixture
+    training_config = fixture["config_path"].parent / "training.yaml"
+    training_config.write_text(json.dumps({"dataset_dir": str(fixture["paths"]["dataset"]),
+                                          "output_dir": str(fixture["paths"]["root"] / "training")}))
+
+    def pack_and_change_training(_cfg):
+        if change == "implementation":
+            monkeypatch.setattr(campaign, "_training_source_hashes", lambda: {"training.py": "changed"})
+        else:
+            with training_config.open("a") as stream:
+                stream.write("\n# changed training configuration\n")
+        return fixture["paths"]["dataset"]
+
+    monkeypatch.setattr(campaign, "pack_dataset", pack_and_change_training)
+    monkeypatch.setattr(campaign.subprocess, "Popen", lambda *_a, **_k: pytest.fail("changed training launched"))
+    with pytest.raises(RuntimeError, match="Training source/configuration changed while CFD was running"):
+        campaign.run_campaign(str(fixture["config_path"]), str(training_config))
 
 
 def test_coverage_bins_saved_before_cfd_and_failure_report_survives_training_gate(
@@ -250,7 +322,7 @@ def test_external_stop_before_training_never_launches_it(campaign_fixture, monke
     monkeypatch.setattr(campaign.subprocess, "Popen", lambda *_a, **_k: pytest.fail("stopped campaign launched training"))
     status = campaign.run_campaign(str(fixture["config_path"]), str(training_config), stopped=lambda: bool(stop))
     assert status["stage"] == "training_pending"
-    assert not (fixture["paths"]["root"] / ".campaign.lock").exists()
+    assert (fixture["paths"]["root"] / ".campaign.lock").exists()
 
 
 @pytest.mark.parametrize("key", ["solver_family", "solver_executable", "pressure_convention", "wall_shear_convention", "turbulence_model"])
@@ -340,7 +412,7 @@ def test_source_snapshot_includes_golden_openfoam_dictionaries(tmp_path):
     fixtures = [path for path in fixtures if path.is_file()]
     assert any(path.name.startswith("fvSchemes.") for path in fixtures)
     assert any(path.name.startswith("fvSolution.") for path in fixtures)
-    hashes = campaign._source_hashes()
+    hashes = campaign._source_snapshot_hashes()
     snapshot_hashes = campaign._snapshot_sources(tmp_path)
     with zipfile.ZipFile(tmp_path / "source_snapshot.zip") as archive:
         assert len(archive.namelist()) == len(set(archive.namelist()))
@@ -371,7 +443,8 @@ def test_training_launch_records_device_and_provenance(campaign_fixture, monkeyp
     assert launches[0][-2:] == ["--config", str(training_config)]
     receipt = json.loads((fixture["paths"]["root"] / "training_execution.json").read_text())
     assert receipt["device"] == device
-    assert receipt["training_sha256"] == hashlib.sha256(training_config.read_bytes()).hexdigest()
+    assert receipt["training_configuration_sha256"] == hashlib.sha256(training_config.read_bytes()).hexdigest()
+    assert receipt["training_source_sha256"] == {"training.py": "stable"}
     assert receipt["stage"] == "complete"
 
 

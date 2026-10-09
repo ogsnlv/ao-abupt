@@ -1,7 +1,7 @@
 # Paths resolve relative to this configuration file. Start only after the UAV
 # campaign has QC-accepted, extracted cases in all three geometry-held-out splits.
-dataset_dir: ../work/uav_campaign/dataset
-output_dir: ../work/uav_campaign/training/ab_upt_4080
+dataset_dir: ../work/uav_campaign_c1m/dataset
+output_dir: ../work/uav_campaign_c1m/training/ab_upt_4080
 
 model:
   ndim: 2

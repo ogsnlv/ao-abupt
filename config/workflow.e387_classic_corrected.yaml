@@ -1,9 +1,0 @@
-base: workflow.e387_incompressible_corrected.yaml
-project:
-  root: work/e387_classic_corrected
-solver:
-  simple_consistent: false
-  relaxation_factors:
-    p: 0.3
-    U: 0.3
-    turbulence: 0.3

@@ -16,9 +16,18 @@ E387 reference errors are Cl ≤ 0.05 and Cd ≤ 0.002. NACA zero incidence requ
 Coarse-grid and Tu coefficient differences are informational, but their cases
 must still pass QC. These are predeclared engineering tolerances, not estimates
 of experimental uncertainty. Passing permits the bounded pilot campaign only
-for its exact source/configuration hashes; it does not validate the full envelope.
+for matching `cfd_source_sha256`, active merged configuration and reference-data
+hashes; it does not validate the full envelope. Training implementation identity
+is separate, and archival source snapshots do not control CFD admission.
 
-The refined candidate in
+The current [workflow](../config/workflow.uav.yaml) uses reference chord `1 m`
+and Re `150000–1500000`, with fresh `*_c1m` roots. Validation first-cell sizing
+follows its maximum Re; experimental reference chord `0.3048 m`, benchmark
+states and acceptance limits remain unchanged. Fresh mesh screening, formal
+validation and prospective qualification matched to this envelope are required;
+the historical results below do not qualify it.
+
+The historical refined candidate in
 [work/uav_candidate_154k_domain_pair/workflow.yaml](../work/uav_candidate_154k_domain_pair/workflow.yaml)
 explicitly adds a ninth study with `validation.domain_surface_le_cells: 140`.
 Its main mesh has LE100/TE200/wake250/radial140 (154000 cells). Enlarging that

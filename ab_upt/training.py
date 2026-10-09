@@ -48,6 +48,7 @@ DEFAULT_FIELD_WEIGHTS = {
     "volume_query_velocity": 1.0,
     "volume_query_vorticity": 0.5,
 }
+CHECKPOINT_FORMAT_VERSION = 3
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -309,13 +310,17 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     """Run actual upstream AB-UPT; `epochs_this_run` allows a planned pause.
 
     Checkpoints resume at completed epoch boundaries and contain optimizer,
-    scaler, scheduler, random states, input convention and training moments.
+    scaler, scheduler, random states, input convention, training moments and
+    the training implementation identity.
     Only load trusted local checkpoints (torch serialization contains pickle).
     """
+    from aerofoam_upt.campaign import _training_source_hashes
+
     from .model_2d_conditioned import AnchoredBranchedUPT
 
     if epochs_this_run is not None and epochs_this_run < 1:
         raise ValueError("epochs_this_run must be positive")
+    training_sources = _training_source_hashes()
     normalization, data_info = validate_dataset(config["dataset_dir"])
     output = Path(config["output_dir"])
     if (output / "last.pt").exists() and resume is None:
@@ -365,14 +370,33 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     signature = {"model": model_config, "sampling": config.get("sampling", {}),
                  "loss": config.get("loss", {}),
                  "training": {key: value for key, value in training.items() if key != "device"}}
+    configuration_hash = hashlib.sha256(
+        json.dumps(signature, sort_keys=True, allow_nan=False).encode()).hexdigest()
     if resume is not None:
         state = torch.load(resume, map_location=device, weights_only=False)
-        if state.get("flow_convention") != FLOW_CONVENTION or state["data_info"] != data_info:
-            raise ValueError("Resume dataset/convention differs from checkpoint; start a new run")
-        if state.get("fidelity") != data_info["fidelity"]:
-            raise ValueError("Resume checkpoint fidelity differs from the dataset")
-        if state["signature"] != signature or state["normalization"] != normalization:
-            raise ValueError("Resume configuration or train normalization differs from checkpoint")
+        # The selected best checkpoint must belong to the same implementation
+        # and data as last.pt, including when resuming into another output root.
+        source_best = Path(resume).parent / "best.pt"
+        if not source_best.is_file():
+            raise ValueError("Resume requires best.pt beside the checkpoint")
+        best_state = torch.load(source_best, map_location="cpu", weights_only=False)
+        for saved in (state, best_state):
+            if (saved.get("format_version") != CHECKPOINT_FORMAT_VERSION or
+                    "training_source_sha256" not in saved or
+                    "training_configuration_sha256" not in saved):
+                raise ValueError("Legacy or unsupported training checkpoint schema; "
+                                 "use a new output root and retrain")
+            if saved["training_source_sha256"] != training_sources:
+                raise ValueError("Resume training implementation differs from checkpoint; "
+                                 "use a new output root and retrain")
+            if saved.get("flow_convention") != FLOW_CONVENTION or saved["data_info"] != data_info:
+                raise ValueError("Resume dataset/convention differs from checkpoint; start a new run")
+            if saved.get("fidelity") != data_info["fidelity"]:
+                raise ValueError("Resume checkpoint fidelity differs from the dataset")
+            if (saved["signature"] != signature or saved["normalization"] != normalization or
+                    saved["training_configuration_sha256"] != configuration_hash):
+                raise ValueError("Resume configuration or train normalization differs from checkpoint")
+        del best_state, saved
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
@@ -385,10 +409,6 @@ def run_training(config: dict, *, resume: str | Path | None = None,
         termination_reason = state.get("termination_reason")
         if termination_reason is None and start_epoch >= epochs:
             termination_reason = "max_epochs"
-        # The best snapshot is needed for final held-out evaluation.
-        source_best = Path(resume).parent / "best.pt"
-        if not source_best.is_file():
-            raise ValueError("Resume requires best.pt beside the checkpoint")
         if source_best.resolve() != (output / "best.pt").resolve():
             output.mkdir(parents=True, exist_ok=True)
             import shutil
@@ -413,6 +433,8 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     upstream = json.loads((Path(__file__).parent / "_vendor/PROVENANCE.json").read_text())
     run_info = {"torch": torch.__version__, "upstream_commit": upstream["commit"],
                 "fidelity": data_info["fidelity"],
+                "training_source_sha256": training_sources,
+                "training_configuration_sha256": configuration_hash,
                 "device": str(device), "precision": precision if device.type == "cuda" else "float32",
                 "parameters": sum(value.numel() for value in model.parameters()),
                 "seed": seed,
@@ -484,7 +506,9 @@ def run_training(config: dict, *, resume: str | Path | None = None,
         with (output / "metrics.jsonl").open("a") as stream:
             stream.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)
-        state = {"format_version": 2, "flow_convention": FLOW_CONVENTION,
+        state = {"format_version": CHECKPOINT_FORMAT_VERSION, "flow_convention": FLOW_CONVENTION,
+                 "training_source_sha256": training_sources,
+                 "training_configuration_sha256": configuration_hash,
                  "fidelity": data_info["fidelity"],
                  "model": model.state_dict(), "model_config": model_config,
                  "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
@@ -501,12 +525,16 @@ def run_training(config: dict, *, resume: str | Path | None = None,
             break
     if termination_reason is None:
         return {"status": "paused_at_epoch_boundary", "completed_epochs": completed_epochs,
+                "training_source_sha256": training_sources,
+                "training_configuration_sha256": configuration_hash,
                 "epochs_without_improvement": epochs_without_improvement,
                 "checkpoint": str(output / "last.pt")}
     state = torch.load(output / "best.pt", map_location=device, weights_only=False)
     model.load_state_dict(state["model"])
     test = evaluate(model, datasets["test"], device, precision, config.get("loss", {}))
     result = {"status": "completed", "best_epoch": best_epoch, "global_step": global_step,
+              "training_source_sha256": training_sources,
+              "training_configuration_sha256": configuration_hash,
               "completed_epochs": completed_epochs, "termination_reason": termination_reason,
               "epochs_without_improvement": epochs_without_improvement,
               "best_validation_loss": best_loss, "test": test,

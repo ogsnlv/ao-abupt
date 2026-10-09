@@ -11,7 +11,7 @@ from aerofoam_upt.physics import solver_family_metadata, state_from_re_ma
 
 
 def test_incompressible_case_uses_native_units_and_low_re_wall(tmp_path):
-    cfg = load_config(Path(__file__).resolve().parents[1] / 'config/workflow.example.yaml')
+    cfg = load_config(Path(__file__).resolve().parent / 'fixtures/workflow.minimal.yaml')
     cfg['solver']['family'] = 'incompressible_steady_rans'
     cfg['solver']['simple_consistent'] = True
     cfg['solver'].update(turbulence_convection='upwind',
@@ -81,7 +81,7 @@ def test_explicit_turbulence_convection_is_validated_and_rendered():
 
 def test_transition_relaxation_overrides_preserve_other_equations():
     from aerofoam_upt.case import _fv_solution
-    cfg = load_config(Path(__file__).resolve().parents[1] / 'config/workflow.example.yaml')
+    cfg = load_config(Path(__file__).resolve().parent / 'fixtures/workflow.minimal.yaml')
     cfg['solver']['relaxation_factors'] = {}
     baseline = _fv_solution(cfg, True)
     assert '"(k|omega|ReThetat|gammaInt)" 0.9;' in baseline

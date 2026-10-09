@@ -22,7 +22,8 @@ def gate_fixture():
     plan = {
         "studies": validation.prescribed_studies(), "study_signature": "test",
         "campaign_configuration_sha256": "config", "base_config_sha256": "config",
-        "source_sha256": {}, "reference_sha256": {},
+        "schema_version": 2, "cfd_source_sha256": {}, "reference_sha256": {},
+        "first_cell_sizing_reynolds": 1e6,
         "criteria": {"medium_fine_absolute": validation.MESH_TOLERANCES,
                      "domain_absolute": validation.MESH_TOLERANCES,
                      "reference_absolute": validation.REFERENCE_TOLERANCES,
@@ -57,9 +58,11 @@ def test_predeclared_gates_require_qc_grid_domain_reference_and_sign():
     assert not validation.assess_results(plan, {})["pilot_accepted"]
 
 
-def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("reynolds_bounds", "campaign_chord"), [([2e5, 1e6], .3), ([1.5e5, 1.5e6], 1.)])
+def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypatch, reynolds_bounds,
+                                                            campaign_chord):
     # Isolate rendered-input identity checks from unrelated source changes.
-    monkeypatch.setattr("aerofoam_upt.campaign._source_hashes", lambda: {"fixture": "stable"})
+    monkeypatch.setattr("aerofoam_upt.campaign._cfd_source_hashes", lambda: {"fixture": "stable"})
     original_build = validation.build_meshes
 
     def dry_mesh(*args, **kwargs):
@@ -67,10 +70,16 @@ def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypat
         return original_build(*args, **kwargs)
 
     monkeypatch.setattr(validation, "build_meshes", dry_mesh)
+    base = yaml.safe_load(CONFIG.read_text())
+    base["sampling"]["reynolds"] = reynolds_bounds
+    base["sampling"]["thermodynamic_state"]["chord_m"] = campaign_chord
+    config_path = tmp_path / "campaign.yaml"
+    config_path.write_text(yaml.safe_dump(base))
     root = tmp_path / "validation"
-    plan, descriptors = validation.prepare_validation(CONFIG, root)
+    plan, descriptors = validation.prepare_validation(config_path, root)
     assert len(descriptors) == 8
-    assert plan["first_cell_sizing_reynolds"] == 1e6
+    assert plan["first_cell_sizing_reynolds"] == reynolds_bounds[1]
+    assert validation.assess_results(plan, {})["first_cell_sizing_reynolds"] == reynolds_bounds[1]
     assert plan["reference_rows"]["e387_medium"]["reynolds"] == 300289
     assert plan["reference_rows"]["e387_secondary"]["alpha_deg"] == 4.02
     assert plan["effective_validation_caps"] == {"case_timeout_seconds": 7200., "max_iterations": 48000}
@@ -92,7 +101,7 @@ def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypat
         assert metadata["reynolds"] == descriptor["study"]["reynolds"]
         assert metadata["alpha_deg"] == descriptor["study"]["alpha_deg"]
         assert metadata["turbulence_intensity"] == descriptor["study"]["turbulence_intensity"]
-        assert config["sampling"]["reynolds"] == [200000., 1000000.]
+        assert config["sampling"]["reynolds"] == reynolds_bounds
         assert config["solver"]["case_timeout_seconds"] == 7200
         assert config["solver"]["max_iterations"] == 48000
         assert config["solver"]["purge_write"] == 0
@@ -101,6 +110,8 @@ def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypat
         mesh = Path(config["project"]["root"]) / "meshes" / descriptor["airfoil_id"]
         first_heights.append(json.loads((mesh / "mesh_parameters.json").read_text())["target_first_cell_height_m"])
     assert max(first_heights) == pytest.approx(min(first_heights), rel=1e-12)
+    assert first_heights[0] == pytest.approx(
+        2.8686311260573352e-6 * (reynolds_bounds[1] / 1e6) ** (-13 / 14), rel=1e-12)
     assert descriptors[0]["config"]["mesh"]["radial_cells"] == 70
     assert descriptors[2]["config"]["mesh"]["radial_cells"] == 140
     assert descriptors[3]["config"]["mesh"]["domain_downstream_chords"] == 55
@@ -115,18 +126,21 @@ def test_explicit_states_and_first_cells_use_campaign_max_re(tmp_path, monkeypat
     mesh_parameters = json.loads((mesh / "mesh_parameters.json").read_text())
     assert matching["radial"]["enlarged_cell_expansion_ratio"] == mesh_parameters["radial_cell_expansion_ratio"]
     assert matching["radial"]["enlarged_overall_grading"] == mesh_parameters["radial_overall_grading"]
-    replay, _ = validation.prepare_validation(CONFIG, root)
+    replay, _ = validation.prepare_validation(config_path, root)
     assert replay["study_signature"] == plan["study_signature"]
     # A changed rendered dictionary cannot be silently reused under the same YAML.
     dictionary = Path(descriptors[0]["case_dir"]) / "system/fvSolution"
     dictionary.write_text(dictionary.read_text() + "\n// changed\n")
     with pytest.raises(ValueError, match="Rendered validation inputs changed"):
-        validation.prepare_validation(CONFIG, root)
+        validation.prepare_validation(config_path, root)
 
 
 @pytest.mark.parametrize("domain_scale", [1., 2.])
-def test_domain_extension_preserves_first_width_and_near_grid_distribution(tmp_path, domain_scale):
+@pytest.mark.parametrize("max_reynolds", [1e6, 1.5e6])
+def test_domain_extension_preserves_first_width_and_near_grid_distribution(tmp_path, domain_scale,
+                                                                         max_reynolds):
     base = validation.load_config(CONFIG)
+    base["sampling"]["reynolds"][1] = max_reynolds
     for key in ("domain_upstream_chords", "domain_normal_chords", "domain_downstream_chords"):
         base["mesh"][key] *= domain_scale
     medium = validation.study_config(base, tmp_path, validation.prescribed_studies()[1], tmp_path)
@@ -181,7 +195,7 @@ def test_configurable_validation_caps_and_enlargement_do_not_change_campaign(tmp
 
 
 def test_optional_matched_domain_pair_is_explicit_and_signed(tmp_path, monkeypatch):
-    monkeypatch.setattr("aerofoam_upt.campaign._source_hashes", lambda: {"fixture": "stable"})
+    monkeypatch.setattr("aerofoam_upt.campaign._cfd_source_hashes", lambda: {"fixture": "stable"})
     base = yaml.safe_load(CONFIG.read_text())
     base["mesh"].update(surface_cells_upper_le=100, surface_cells_lower_le=100,
                         surface_cells_upper_te=200, surface_cells_lower_te=200,
@@ -323,7 +337,7 @@ def test_caps_or_source_change_rejected_before_reusing_inputs(tmp_path, monkeypa
     base["validation"] = {"case_timeout_seconds": 4500, "max_iterations": 22000}
     config.write_text(yaml.safe_dump(base))
     root = tmp_path / "validation"
-    monkeypatch.setattr("aerofoam_upt.campaign._source_hashes", lambda: {"fixture": "initial"})
+    monkeypatch.setattr("aerofoam_upt.campaign._cfd_source_hashes", lambda: {"fixture": "initial"})
     plan, descriptors = validation.prepare_validation(config, root)
     assert plan["effective_validation_caps"] == {"case_timeout_seconds": 4500., "max_iterations": 22000}
     assert plan["case_timeout_seconds"] == 4500 and plan["max_iterations"] == 22000
@@ -337,7 +351,7 @@ def test_caps_or_source_change_rejected_before_reusing_inputs(tmp_path, monkeypa
     assert (root / "study_plan.json").read_bytes() == receipt
     base["validation"]["max_iterations"] = 22000
     config.write_text(yaml.safe_dump(base))
-    monkeypatch.setattr("aerofoam_upt.campaign._source_hashes", lambda: {"fixture": "changed"})
+    monkeypatch.setattr("aerofoam_upt.campaign._cfd_source_hashes", lambda: {"fixture": "changed"})
     with pytest.raises(ValueError, match="use a new validation root"):
         validation.prepare_validation(config, root)
     assert (root / "study_plan.json").read_bytes() == receipt

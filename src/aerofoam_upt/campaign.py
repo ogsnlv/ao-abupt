@@ -156,7 +156,10 @@ def campaign_coverage(frame: pd.DataFrame, binning: dict, gate: dict) -> dict:
     }
 
 
-def _source_files() -> list[Path]:
+SOURCE_IDENTITY_SCHEMA_VERSION = 2
+
+
+def _source_snapshot_files() -> list[Path]:
     project = Path(__file__).resolve().parents[2]
     files = []
     for directory in ("src", "ab_upt", "scripts", "config", "tests"):
@@ -168,15 +171,54 @@ def _source_files() -> list[Path]:
     return files
 
 
-def _source_hashes() -> dict:
+def _source_snapshot_hashes() -> dict:
     project = Path(__file__).resolve().parents[2]
     return {str(path.relative_to(project)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(_source_files())}
+            for path in sorted(_source_snapshot_files())}
+
+
+def _cfd_source_hashes() -> dict:
+    """CFD implementation and runtime inputs; merged config/references are separate."""
+    project = Path(__file__).resolve().parents[2]
+    files = list((project / "src/aerofoam_upt").rglob("*.py"))
+    files.extend(project / name for name in (
+        "scripts/run_validation.py", "scripts/run_campaign.py", "scripts/run_pipeline.py",
+        "scripts/environment.sh", "scripts/with_environment.sh", "scripts/install_openfoam.py",
+    ))
+    hashes = {str(path.relative_to(project)): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in sorted(files)}
+    # Model/tooling pins cannot alter CFD; retain the full lock in the archive.
+    runtime_packages = ("numpy==", "scipy==", "pandas==", "pyyaml==", "python-dateutil==", "six==")
+    pins = sorted(line.strip() for line in (project / "requirements.lock.txt").read_text().splitlines()
+                  if line.lower().startswith(runtime_packages))
+    hashes["requirements.lock.txt:CFD-runtime"] = hashlib.sha256("\n".join(pins).encode()).hexdigest()
+    return hashes
+
+
+def _training_source_hashes() -> dict:
+    """Training/model implementation, shared dataset readers and pinned dependencies."""
+    project = Path(__file__).resolve().parents[2]
+    files = [path for path in (project / "ab_upt").rglob("*")
+             if path.is_file() and (path.suffix in {".py", ".json"}
+                                    or path.name in {"LICENSE", "Notice"})]
+    files.extend(project / name for name in (
+        "scripts/train_model.py", "src/aerofoam_upt/__init__.py", "src/aerofoam_upt/dataset.py",
+        "src/aerofoam_upt/config.py", "src/aerofoam_upt/physics.py",
+        "pyproject.toml", "requirements.lock.txt",
+    ))
+    return {str(path.relative_to(project)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(files)}
+
+
+def _validation_reference_hashes() -> dict:
+    from .validation import _reference_inputs
+    project = Path(__file__).resolve().parents[2]
+    return _reference_inputs(project / "data/reference/uiuc_e387_vol4")[1]
 
 
 def _snapshot_sources(root: Path) -> dict:
     project = Path(__file__).resolve().parents[2]
-    files = _source_files()
+    files = _source_snapshot_files()
     hashes = {}
     with zipfile.ZipFile(root / "source_snapshot.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(files):
@@ -296,35 +338,49 @@ def run_campaign(config_path: str, training_config: str | None = None,
             raise ValueError("Campaign deadline must be finite")
         gate_path = Path(options["validation_gate"])
         gate = json.loads(gate_path.read_text())
+        if gate.get("schema_version") != SOURCE_IDENTITY_SCHEMA_VERSION:
+            raise RuntimeError("Unsupported validation gate schema; use a new validation root and revalidate")
         if gate.get("pilot_accepted") is not True:
             raise RuntimeError("Pilot validation has not passed; refusing a large CFD campaign")
         config_hash = config_sha256(config_path)
         if gate.get("base_config_sha256") != config_hash:
             raise RuntimeError("Validation gate does not match the campaign configuration")
-        if gate.get("source_sha256") != _source_hashes():
-            raise RuntimeError("Source changed since pilot validation; revalidate before launching CFD")
+        cfd_sources = _cfd_source_hashes()
+        if gate.get("cfd_source_sha256") != cfd_sources:
+            raise RuntimeError("CFD source changed since pilot validation; revalidate before launching CFD")
+        if gate.get("reference_sha256") != _validation_reference_hashes():
+            raise RuntimeError("Validation reference inputs changed; use a new validation root and revalidate")
         training_hash = hashlib.sha256(Path(training_config).read_bytes()).hexdigest() if training_config else None
+        training_sources = _training_source_hashes() if training_config else None
         binning = coverage_binning(cfg)
         if plan_path.exists():
             plan = json.loads(plan_path.read_text())
+            if plan.get("schema_version") != SOURCE_IDENTITY_SCHEMA_VERSION:
+                raise RuntimeError("Unsupported campaign plan schema; use a new work root and revalidate")
             if plan["configuration_sha256"] != config_hash:
                 raise RuntimeError("Campaign config changed; use a new work root")
-            if plan["source_sha256"] != _source_hashes() or plan.get("training_sha256") != training_hash:
-                raise RuntimeError("Source or training configuration changed since campaign snapshot")
+            if plan.get("cfd_source_sha256") != cfd_sources:
+                raise RuntimeError("CFD source changed; use a new work root and revalidate")
+            if (plan.get("training_source_sha256") != training_sources
+                    or plan.get("training_configuration_sha256") != training_hash):
+                raise RuntimeError("Training source or configuration changed since campaign plan; use a new work root")
             if plan.get("coverage_binning") != binning:
                 raise RuntimeError("Predeclared campaign coverage bins changed; use a new work root")
         else:
             started = time.time()
             plan = {
+                "schema_version": SOURCE_IDENTITY_SCHEMA_VERSION,
                 "started_epoch": started,
                 "deadline_epoch": min(started + 3600 * float(options.get("maximum_wall_hours", 168)),
                                       deadline_epoch if deadline_epoch is not None else float("inf")),
                 "configuration_sha256": config_hash,
                 "validation_gate": gate,
-                "source_sha256": _snapshot_sources(paths["root"]),
+                "cfd_source_sha256": cfd_sources,
+                "training_source_sha256": training_sources,
+                "source_snapshot_sha256": _snapshot_sources(paths["root"]),
                 "openfoam_version": os.environ.get("WM_PROJECT_VERSION"),
                 "training_config": training_config,
-                "training_sha256": training_hash,
+                "training_configuration_sha256": training_hash,
                 "coverage_binning": binning,
             }
             atomic_json(plan_path, plan)
@@ -471,8 +527,13 @@ def run_campaign(config_path: str, training_config: str | None = None,
         ):
             raise RuntimeError("Campaign failed its acceptance-rate gate; dataset saved for diagnosis, training withheld")
         if training_config:
-            if plan["source_sha256"] != _source_hashes() or hashlib.sha256(Path(training_config).read_bytes()).hexdigest() != training_hash:
-                raise RuntimeError("Source/training configuration changed while CFD was running")
+            if (plan["cfd_source_sha256"] != _cfd_source_hashes()
+                    or config_sha256(config_path) != config_hash
+                    or gate["reference_sha256"] != _validation_reference_hashes()):
+                raise RuntimeError("CFD inputs changed while CFD was running; use a new work root and revalidate")
+            if (plan["training_source_sha256"] != _training_source_hashes()
+                    or hashlib.sha256(Path(training_config).read_bytes()).hexdigest() != training_hash):
+                raise RuntimeError("Training source/configuration changed while CFD was running")
             from ab_upt.training import load_config as load_training_config
             training = load_training_config(training_config)
             if Path(training["dataset_dir"]).resolve() != paths["dataset"].resolve():
@@ -488,7 +549,8 @@ def run_campaign(config_path: str, training_config: str | None = None,
             # The device comes from the training config; train_model.py fails if it is unavailable.
             execution = {"stage": "training", "command": command, "last_launch_epoch": time.time(),
                          "device": training.get("training", {}).get("device", "cuda"),
-                         "configuration_sha256": config_hash, "training_sha256": training_hash,
+                         "configuration_sha256": config_hash, "training_configuration_sha256": training_hash,
+                         "training_source_sha256": training_sources,
                          "resume_checkpoint": str(checkpoint) if checkpoint.exists() else None}
             atomic_json(execution_path, execution)
             update("training")
@@ -524,7 +586,6 @@ def run_campaign(config_path: str, training_config: str | None = None,
         update("needs_attention", error=repr(error))
         raise
     finally:
-        lock_path.unlink(missing_ok=True)
         lock_stream.close()
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)

@@ -1,6 +1,0 @@
-# Diagnostic SST linear-accuracy warm start only; not training/reference validation.
-base: workflow.incompressible_sst_corrected.yaml
-project:
-  root: work/uav_incompressible_sst_precision
-solver:
-  linear_tolerance: 1.0e-11

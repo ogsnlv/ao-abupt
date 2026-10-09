@@ -11,7 +11,8 @@ from ab_upt.training import load_config, run_training, validate_dataset
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/training.uav.yaml")
-    parser.add_argument("--resume", help="Trusted local last.pt; best.pt must be beside it")
+    parser.add_argument("--resume", help="Trusted local last.pt from the same training implementation; "
+                        "best.pt must be beside it")
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument("--validate-only", action="store_true",
                         help="Check data/splits/convention and training-only normalization without fitting")

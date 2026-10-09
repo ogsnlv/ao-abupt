@@ -62,7 +62,10 @@ finished run returns its saved test metrics. `metrics.jsonl` contains epoch metr
 `test_metrics.json` final held-out metrics. Checkpoints retain the architecture,
 upstream version, convention, moments, optimizer, scheduler, mixed-precision
 scaler and RNG states. `--resume <run>/last.pt` resumes at an epoch boundary;
-mathematical configuration and dataset identity must match. `--epochs-this-run N`
+mathematical configuration, dataset identity and `training_source_sha256` must
+match in both `last.pt` and adjacent `best.pt`. Schema-3 checkpoints record the
+training implementation and configuration hashes; older checkpoints require a
+new output root and retraining. `--epochs-this-run N`
 allows a planned pause, and `--validate-only` checks the input without fitting.
 Load checkpoints only from trusted sources because PyTorch serialization uses
 pickle. Seeding controls sampling and initialization; CUDA/PyG reduction order

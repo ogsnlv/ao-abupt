@@ -1,8 +1,9 @@
 # Research plan: CFD-verified airfoil design under a fixed data budget
 
-Planning snapshot: 2026-10-01. This document proposes experiments and claims to
-test; it reports no surrogate accuracy or design improvement. The completed V2 eight-case pilot gate has not passed; a revised nine-case V4
-gate is running, and training on an accepted campaign dataset
+Planning snapshot: 2026-10-01, with the reference-envelope update of 2026-10-08.
+This document proposes experiments and claims to test; it reports no surrogate
+accuracy or design improvement. Historical V2/V4 gates failed, the current
+1 m-envelope validation is pending, and training on an accepted campaign dataset
 has not been demonstrated. [TEST_REPORT.md](TEST_REPORT.md) records the evidence.
 
 ## Position relative to existing work
@@ -60,11 +61,18 @@ C_L(g,Re_k,\alpha_{k,Tu},Tu)=C_{L,k}^{*}.
 \]
 
 Here `q = rho V²/2`, and target section lift is supplied by the aircraft loading
-model. A concrete proposed pilot uses a 0.30 m chord, sea-level atmosphere and
+model. A concrete proposed physical UAV pilot uses a 0.30 m chord, sea-level atmosphere and
 a constant section lift of 24.5166 N/m. This corresponds to an illustrative
 4 kg aircraft with 0.48 m² reference wing area (81.7221 N/m² wing loading),
 using uniform loading only to define the section task. It is not a completed
 aircraft design or a finite-wing prediction.
+
+The CFD campaign now uses a **1 m reference chord** for convenience. The physical
+mission example below retains its 0.30 m aircraft chord: map each mission state
+to CFD by Reynolds number, incidence and dimensionless turbulence conditions,
+not by copying its dimensional speed into the 1 m case. This does not prescribe
+a 1 m chord for the eventual UAV. At the same reference atmosphere, the listed
+15/22/32 m/s mission speeds correspond to 4.5/6.6/9.6 m/s in the 1 m CFD cases.
 
 | Proposed phase | Duration | Speed | Reynolds number | Target section Cl |
 | --- | --- | --- | --- | --- |
@@ -86,13 +94,22 @@ vehicle mass; it cannot establish whole-aircraft endurance improvement.
 
 ## Data, controls and evaluation
 
-The frozen [V4 UAV configuration](../work/uav_candidate_154k_domain_pair/workflow.yaml) targets Re
-`2e5–1e6`, alpha `−4–10°`, Tu `0.001–0.005`, chord `0.30 m`, sea-level pressure
-`101325 Pa` and temperature `288.15 K`. Mach is derived, approximately
-`0.029–0.143`, rather than independently swept. An incompressible solver family,
-if validated and promoted, treats Mach as passive metadata. Solver family,
-turbulence model, units and numerical settings must be frozen with the gate;
-diagnostic model comparisons do not authorize changing dataset fidelity.
+The current [UAV configuration](../config/workflow.uav.yaml) targets Re
+`1.5e5–1.5e6` with logarithmic sampling, alpha `−4–10°`, Tu `0.001–0.005`,
+and a **1 m reference CFD chord** at `101325 Pa` and `288.15 K`.
+Speed is derived as approximately `2.19–21.91 m/s`, with passive Mach metadata
+`0.00644–0.06439` (guard interval `[0.005, 0.08]`). The turbulence length scale
+remains `0.01c`, now `0.01 m`. The campaign and validation use new roots
+`work/uav_campaign_c1m` and `work/uav_validation_c1m`; their training dataset and
+CFD validation are pending. Validation mesh sizing follows the new maximum Re,
+while the experimental benchmark chord and test conditions remain unchanged.
+
+The historical V4 envelope and numerical settings remain in
+[TEST_REPORT.md](TEST_REPORT.md). Mach is passive metadata for incompressible
+labels. Solver family, turbulence model, units and numerical settings must be
+frozen with the CFD gate; diagnostic model comparisons do not authorize changing
+dataset fidelity. The operational path and scoped provenance rules are in
+[README.md](../README.md).
 
 There are 120 prepared geometries in 96 parent/near-duplicate groups and 1,920
 planned cases, not 1,920 accepted labels. Keep every parent and its augmentations
@@ -156,8 +173,10 @@ reserve, three concurrent four-rank CFD cases, and one RTX 4080 SUPER with 16 GB
 Current training uses the original 192-wide AB-UPT blocks, batch one, gradient
 accumulation/checkpointing and sampled volume queries, at most 100 epochs with
 validation early stopping. GPU availability and throughput are not guaranteed;
-other users' processes are not terminated. After at most one hour waiting for a
-busy GPU, the pipeline falls back to four CPU threads within the same deadline.
+other users' processes are not terminated. The historical V4 work-local controller
+allowed at most one hour waiting for a busy GPU before falling back to four CPU
+threads within the same deadline. The supported integrated entry point uses the
+training configuration's device and fails when that device is unavailable.
 A short synthetic benchmark of the actual model measured about 0.56 seconds per
 training microstep on four CPU threads, excluding data loading and checkpoint
 overhead; this is a planning estimate, not campaign training throughput. The week funds a feasibility pilot,

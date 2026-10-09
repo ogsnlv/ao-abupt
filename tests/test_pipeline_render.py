@@ -12,7 +12,7 @@ from aerofoam_upt.prepare import prepare_airfoils
 
 
 def test_render_pipeline_without_openfoam(tmp_path: Path):
-    template = Path(__file__).resolve().parents[1] / "config" / "workflow.example.yaml"
+    template = Path(__file__).resolve().parent / "fixtures" / "workflow.minimal.yaml"
     cfg_data = read_config(template)
     cfg_data["project"]["root"] = str(tmp_path / "work")
     cfg_data["airfoils"]["input_dir"] = str(tmp_path / "empty")

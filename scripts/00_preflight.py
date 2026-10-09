@@ -23,7 +23,7 @@ REQUIRED_OPENFOAM_COMMANDS = (
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="config/workflow.example.yaml")
+    parser.add_argument("--config", default="config/workflow.uav.yaml")
     parser.add_argument(
         "--allow-no-openfoam",
         action="store_true",

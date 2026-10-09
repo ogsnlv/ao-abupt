@@ -1,5 +1,0 @@
-base: workflow.e387_incompressible.yaml
-project:
-  root: work/e387_incompressible_upwind
-solver:
-  turbulence_convection: upwind

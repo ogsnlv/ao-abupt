@@ -4,6 +4,7 @@
 Does not change the system OpenFOAM installation. Packages are verified against
 the SHA256 hashes published by the official OpenCFD HTTPS repository.
 """
+import argparse
 import hashlib
 import json
 import platform
@@ -19,6 +20,7 @@ PACKAGES = {
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
     if platform.machine() != "x86_64":
         raise SystemExit("This pinned installer is for x86_64 Ubuntu 24.04.")
     project = Path(__file__).resolve().parents[1]

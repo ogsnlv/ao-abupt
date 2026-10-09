@@ -17,7 +17,7 @@ from aerofoam_upt.prepare import prepare_airfoils
 
 @pytest.fixture
 def catalog_config(tmp_path: Path):
-    template = Path(__file__).resolve().parents[1] / "config" / "workflow.example.yaml"
+    template = Path(__file__).resolve().parent / "fixtures" / "workflow.minimal.yaml"
     cfg = read_config(template)
     cfg["project"]["root"] = str(tmp_path / "work")
     cfg["airfoils"]["input_dir"] = str(tmp_path / "raw")

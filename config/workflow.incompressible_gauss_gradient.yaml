@@ -1,8 +1,0 @@
-# Diagnostic only: rendered gradient alias is Gauss linear; see diagnostic_provenance.json.
-base: workflow.incompressible_corrected.yaml
-project:
-  root: work/uav_incompressible_gauss_gradient
-solver:
-  purge_write: 0
-postprocess:
-  store_raw_openfoam_case: true

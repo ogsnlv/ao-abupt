@@ -13,7 +13,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aerofoam_upt.campaign import _source_hashes, atomic_json, run_campaign
+from aerofoam_upt.campaign import (
+    SOURCE_IDENTITY_SCHEMA_VERSION,
+    _cfd_source_hashes,
+    _training_source_hashes,
+    atomic_json,
+    run_campaign,
+)
 from aerofoam_upt.config import config_sha256, load_config
 from aerofoam_upt.validation import run_validation
 
@@ -22,8 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/workflow.uav.yaml")
     parser.add_argument("--training-config", default="config/training.uav.yaml")
-    parser.add_argument("--root", default="work/uav_run")
-    parser.add_argument("--validation-root", default="work/uav_validation")
+    parser.add_argument("--root", default="work/uav_run_c1m")
+    parser.add_argument("--validation-root", default="work/uav_validation_c1m")
     parser.add_argument("--deadline-utc", help="Absolute deadline, e.g. 2026-10-15T13:53:46Z; "
                                                "it can only shorten the saved budget")
     args = parser.parse_args(argv)
@@ -57,14 +63,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         provenance = {
             "configuration_sha256": config_sha256(args.config),
-            "training_sha256": hashlib.sha256(Path(args.training_config).read_bytes()).hexdigest(),
-            "source_sha256": _source_hashes(),
+            "training_configuration_sha256": hashlib.sha256(Path(args.training_config).read_bytes()).hexdigest(),
+            "cfd_source_sha256": _cfd_source_hashes(),
+            "training_source_sha256": _training_source_hashes(),
             "validation_root": args.validation_root,
             "campaign_root": cfg["project"]["root"],
         }
         plan_path = root / "pipeline_plan.json"
         if plan_path.exists():
             plan = json.loads(plan_path.read_text())
+            if plan.get("schema_version") != SOURCE_IDENTITY_SCHEMA_VERSION:
+                raise RuntimeError("Unsupported pipeline plan schema; use a new run root and revalidate")
             if plan["provenance"] != provenance:
                 raise RuntimeError("Pipeline inputs changed; use a new run root and revalidate")
         else:
@@ -72,7 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             if not math.isfinite(maximum_hours) or maximum_hours <= 0:
                 raise ValueError("maximum_wall_hours must be finite and positive")
             started = time.time()
-            plan = {"started_epoch": started, "deadline_epoch": started + 3600 * maximum_hours,
+            plan = {"schema_version": SOURCE_IDENTITY_SCHEMA_VERSION,
+                    "started_epoch": started, "deadline_epoch": started + 3600 * maximum_hours,
                     "provenance": provenance}
             atomic_json(plan_path, plan)
         deadline = float(plan["deadline_epoch"])

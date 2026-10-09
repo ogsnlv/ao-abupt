@@ -1,9 +1,0 @@
-base: workflow.incompressible_classic_precision.yaml
-project:
-  root: work/uav_incompressible_classic_unlimited
-solver:
-  linear_tolerance: 1.0e-08
-diagnostic_overrides:
-  startFrom: latestTime
-  fvSchemes_gradient_alias_limited: Gauss linear
-  source_snapshot: /home/levon/Desktop/Projects/airfoil_ab_upt_openfoam_workflow/work/uav_incompressible_classic_corrected/cases/ed42457497f9fe081687/6000

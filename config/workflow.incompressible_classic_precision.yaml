@@ -1,7 +1,0 @@
-base: workflow.incompressible_classic_corrected.yaml
-project:
-  root: work/uav_incompressible_classic_precision
-solver:
-  max_iterations: 9000
-  linear_tolerance: 1.0e-11
-  case_timeout_seconds: 900

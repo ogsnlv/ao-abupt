@@ -26,12 +26,13 @@ from .case import render_case
 from .config import config_sha256, ensure_project_dirs, load_config
 from .doe import _case_id
 from .extract import extract_case
-from .physics import FLOW_CONVENTION, solver_family_metadata
 from .geometry_catalog import sha256_file
 from .mesh import build_meshes
 from .physics import (
+    FLOW_CONVENTION,
     first_cell_height_for_y_plus,
     geometric_grading_for_first_cell,
+    solver_family_metadata,
     state_from_re_ma,
     sutherland_dynamic_viscosity,
 )
@@ -191,8 +192,9 @@ def _validation_settings(base: dict) -> dict:
         if domain_le_cells < max(counts["surface_cells_upper_le"], counts["surface_cells_lower_le"]):
             raise ValueError("validation.domain_surface_le_cells cannot coarsen the campaign leading-edge grid")
     chord = 0.3048
+    sizing_reynolds = _positive_number(base["sampling"]["reynolds"][1], "sampling.reynolds maximum")
     first_width = first_cell_height_for_y_plus(
-        reynolds=1e6, chord_m=chord,
+        reynolds=sizing_reynolds, chord_m=chord,
         target_y_plus=_positive_number(mesh["target_y_plus"], "mesh.target_y_plus"),
         safety_factor=_positive_number(mesh["first_cell_safety_factor"], "mesh.first_cell_safety_factor"),
     )
@@ -217,6 +219,7 @@ def _validation_settings(base: dict) -> dict:
     wake = _extend_geometric_grid(wake_length, (enlarged["domain_downstream_chords"] - 1) * chord,
                                   counts["wake_cells"], wake_growth, wake_first)
     return {"case_timeout_seconds": timeout, "max_iterations": iterations,
+            "first_cell_sizing_reynolds": sizing_reynolds,
             "domain_surface_le_cells": domain_le_cells,
             "domain_enlargement": {
                 "method": "nearest continuous geometric-series count; solve grading for baseline first interval",
@@ -243,9 +246,8 @@ def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
                                naca_codes=["0012"] if study["geometry"] == "naca0012" else [],
                                include_glob="none/*.dat" if study["geometry"] == "naca0012" else "e387.dat")
     config["airfoils"].pop("augmentation", None)
-    # These remain real campaign bounds used for worst-Re mesh sizing. The
+    # Inherit real campaign bounds used for worst-Re mesh sizing. The
     # prescribed case is constructed directly, without a fictitious DOE range.
-    config["sampling"]["reynolds"] = [200000.0, 1000000.0]
     config["sampling"]["thermodynamic_state"].update(
         chord_m=0.3048, temperature_K=288.15, pressure_Pa=101325.0)
     for key in CELL_KEYS:
@@ -335,23 +337,20 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
     base = load_config(config_path)
     settings = _validation_settings(base)
     studies = prescribed_studies(settings["domain_surface_le_cells"])
-    if float(base["sampling"]["reynolds"][1]) != 1e6:
-        raise ValueError("This validation plan is declared for campaign maxRe=1e6 first-cell sizing")
     project = Path(__file__).resolve().parents[2]
     reference_directory = project / "data/reference/uiuc_e387_vol4"
     reference, reference_hashes = _reference_inputs(reference_directory)
-    # Share the exact campaign source identity: a passed gate cannot survive a
-    # later change to source, numerical settings, or training configuration.
-    from .campaign import _source_hashes
-    sources = _source_hashes()
+    from .campaign import SOURCE_IDENTITY_SCHEMA_VERSION, _cfd_source_hashes
+    sources = _cfd_source_hashes()
     criteria = {"medium_fine_absolute": MESH_TOLERANCES, "domain_absolute": MESH_TOLERANCES,
                 "reference_absolute": REFERENCE_TOLERANCES,
                 "naca_zero_absolute": {"cl": 0.005, "cm": 0.002}, "naca_positive_cl_min": 0.0,
                 "all_studies_require_qc_and_extraction": True,
                 "coarse_grid_and_tu_coefficient_deltas_are_informational": True}
-    identity = {"campaign_configuration_sha256": config_sha256(config_path),
+    identity = {"schema_version": SOURCE_IDENTITY_SCHEMA_VERSION,
+                "campaign_configuration_sha256": config_sha256(config_path),
                 "base_config_sha256": config_sha256(config_path),
-                "source_sha256": sources, "reference_sha256": reference_hashes,
+                "cfd_source_sha256": sources, "reference_sha256": reference_hashes,
                 "studies": studies, "criteria": criteria,
                 "effective_validation_caps": {key: settings[key] for key in ("case_timeout_seconds", "max_iterations")},
                 "domain_enlargement": settings["domain_enlargement"]}
@@ -369,7 +368,10 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
     root.mkdir(parents=True, exist_ok=True)
     plan_path = root / "study_plan.json"
     if plan_path.exists():
-        if json.loads(plan_path.read_text())["study_signature"] != signature:
+        saved = json.loads(plan_path.read_text())
+        if saved.get("schema_version") != SOURCE_IDENTITY_SCHEMA_VERSION:
+            raise ValueError("Unsupported validation plan schema; use a new validation root and revalidate")
+        if saved["study_signature"] != signature:
             raise ValueError("Validation inputs, source or criteria changed; use a new validation root")
     elif any((root / study["name"]).exists() for study in studies):
         raise ValueError("Unowned study directories exist without a validation plan; use a fresh root")
@@ -383,7 +385,7 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
             shutil.copyfile(reference_directory / name, target)
     plan = dict(identity, study_signature=signature, reference_rows=reference,
                 limitations=LIMITATIONS, atmosphere={"pressure_Pa": 101325., "temperature_K": 288.15,
-                "chord_m": 0.3048}, first_cell_sizing_reynolds=1e6,
+                "chord_m": 0.3048}, first_cell_sizing_reynolds=settings["first_cell_sizing_reynolds"],
                 campaign_mesh=base["mesh"], campaign_solver=base["solver"],
                 mesh_timeout_seconds=900, case_timeout_seconds=settings["case_timeout_seconds"],
                 max_iterations=settings["max_iterations"])
@@ -558,16 +560,18 @@ def assess_results(plan: dict, results: dict[str, dict]) -> dict:
             "study_signature": plan["study_signature"],
             "campaign_configuration_sha256": plan["campaign_configuration_sha256"],
             "base_config_sha256": plan["base_config_sha256"],
-            "source_sha256": plan["source_sha256"],
+            "schema_version": plan["schema_version"],
+            "cfd_source_sha256": plan["cfd_source_sha256"],
             "checks": checks, "criteria": plan["criteria"], "limitations": LIMITATIONS,
-            "first_cell_sizing_reynolds": 1e6, "reference_sha256": plan["reference_sha256"],
+            "first_cell_sizing_reynolds": plan["first_cell_sizing_reynolds"],
+            "reference_sha256": plan["reference_sha256"],
             "results": results}
     if domain_pair is not None:
         report["domain_comparison"] = domain_pair
     return report
 
 
-def run_validation(config_path: str, root: str = "work/uav_validation", jobs: int = 2,
+def run_validation(config_path: str, root: str = "work/uav_validation_c1m", jobs: int = 2,
                    prepare_only: bool = False, stopped: Callable[[], bool] | None = None) -> dict:
     """Standalone runs stop on SIGTERM/SIGINT; an embedding driver passes `stopped` instead."""
     if jobs not in (1, 2, 3):

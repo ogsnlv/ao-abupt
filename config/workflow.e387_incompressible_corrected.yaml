@@ -1,5 +1,0 @@
-base: workflow.e387_incompressible_upwind.yaml
-project:
-  root: work/e387_incompressible_corrected
-solver:
-  nonorthogonal_correction: corrected

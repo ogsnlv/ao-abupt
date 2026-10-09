@@ -1,5 +1,0 @@
-base: workflow.incompressible_upwind.yaml
-project:
-  root: work/uav_incompressible_corrected
-solver:
-  nonorthogonal_correction: corrected

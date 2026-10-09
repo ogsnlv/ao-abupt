@@ -11,7 +11,7 @@ from aerofoam_upt.validation import run_validation
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/workflow.uav.yaml")
-    parser.add_argument("--root", default="work/uav_validation")
+    parser.add_argument("--root", default="work/uav_validation_c1m")
     parser.add_argument("--jobs", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--prepare-only", action="store_true", help="Save the fixed plan and render dictionaries without CFD")
     args = parser.parse_args()

@@ -1,6 +1,144 @@
 # Verification report
 
-Latest status: 2026-10-08 16:59 Asia/Yerevan (12:59 UTC).
+## Reference chord and envelope update — 2026-10-08
+
+The current `config/workflow.uav.yaml` uses a **1 m reference CFD chord** and
+**Re 150,000–1,500,000**, logarithmically sampled. At the configured sea-level
+atmosphere this gives speed 2.1911–21.9106 m/s and Mach 0.00644–0.06439.
+The Mach guard is `[0.005, 0.08]`, and turbulence length remains `0.01c`
+(0.01 m). Incidence, turbulence intensity and cases per geometry are unchanged.
+
+A fresh manifest under `work/uav_campaign_c1m` contains 1,920 planned cases,
+120 geometries and 96 groups. Checks confirmed the physical Re/speed relation,
+fixed pressure, configured condition bounds and identical geometry split
+assignments. The original campaign manifest was not changed. See
+[envelope check](../work/uav_campaign_c1m/envelope_check.json).
+Training paths now target this new campaign, with a fresh validation gate under
+`work/uav_validation_c1m`.
+
+Validation mesh/domain preparation now derives first-cell sizing from the
+campaign maximum Re instead of assuming 1,000,000. Experimental reference chord
+0.3048 m, prescribed benchmark states and acceptance criteria are preserved.
+The campaign's target first-cell height is approximately 6.459 micrometres;
+this is an input estimate, not measured wall y+ or a mesh-quality result.
+
+The full CPU software suite passed **146 tests in 26.05 seconds**, including
+render-only validation preparation for both the old and new envelopes and
+first-cell/domain-spacing checks. **No CFD or model training was launched for
+this revision.** A fresh CFD validation and mesh screen remain required; the
+earlier numerical results below do not qualify the widened envelope.
+
+## Workflow simplification and retained experiment settings — 2026-10-09
+
+The supported execution path now uses only `config/workflow.uav.yaml` and
+`config/training.uav.yaml`; a portable workflow under `tests/fixtures/` serves
+software tests. Historical experiment YAMLs were removed after auditing their
+callers and retained evidence. They remain in Git history. Generated work roots,
+including all case dictionaries, provenance, logs, QC, reports and rejected
+results, were preserved. The settings below retain the effective numerical
+differences without treating historical experiments as supported entry points.
+
+CFD gate identity is `cfd_source_sha256`; training implementation identity is
+`training_source_sha256`. The active merged workflow and validation references
+remain separate checked identities. `source_snapshot_sha256` preserves the
+broader archival snapshot and does not invalidate CFD acceptance when only
+documentation, tests, unrelated configs or model implementation change. Old
+ambiguous-identity plans/gates require new roots and revalidation. Campaign and
+pipeline lock files persist; descriptor ownership controls their kernel locks.
+This revision adds no CFD or model-training result.
+
+CFD source identity includes geometry/DOE/meshing, OpenFOAM rendering/execution,
+QC/extraction/packing, validation and driver/environment code. Its dependency
+identity covers only pinned CFD runtime packages; training dependencies and
+project/tooling metadata cannot invalidate CFD acceptance. Training records its
+own implementation and mathematical-configuration identity in schema-3
+checkpoints and checks both `last.pt` and `best.pt` before resume. Legacy
+checkpoints require a fresh output root and retraining.
+
+Verification: the full `.venv/bin/pytest -q` suite passed **165 tests**, with
+32.90 seconds wall time. These include CFD/source/config/reference boundaries,
+training-source/configuration rejection before launch and checkpoint resume,
+legacy-schema rejection and persistent-lock exclusion/release. CLI help passed
+for all six Python entry points; shell syntax and final diff checks passed.
+`.venv/bin/ruff check .` reports **23 pre-existing findings** (11 vendored,
+12 elsewhere), confirmed against the original working copy; no new findings
+remain. `work/` and `.venv/` path/size/mtime inventories are identical before
+and after. An installer help probe exposed that it ignored arguments and
+re-extracted pinned packages under `.tools/`; recovery is recorded below.
+The installer now handles `--help` before installation. Only software
+fixtures/tiny CPU test models ran; no full OpenFOAM CFD or campaign training
+was launched.
+
+The probe changed installation provenance and 101 directory timestamps; no
+protected paths were added or removed. The original provenance was recovered
+from its original writer and retained package index, restored byte-for-byte
+(751 bytes, SHA256 `3bf65d22775791d938ba54a0a10ff86d12555a9b0cd63e70bcf6db74da13b37a`),
+and the directory timestamps were restored. All 12,495 packaged file contents
+match the cached pinned packages. Final protected-tree inventories match the
+pre-task baseline. This temporary installer rewrite was a verification
+error, rather than an authorized toolchain change.
+
+The historical V2/V4 campaign envelope was Re `200000–1000000`, alpha `−4–10°`,
+Tu `0.001–0.005`, reference chord `0.30 m`, pressure `101325 Pa`, temperature
+`288.15 K` and turbulence length `0.01c`; derived speed/Mach were approximately
+`9.7–48.7 m/s` / `0.029–0.143`. The retained
+[V4 candidate](../work/uav_candidate_154k_domain_pair/workflow.yaml) uses
+LE100/TE200/wake250/radial140 (154000 cells), classic SIMPLE, Gauss linear
+gradients, corrected diffusion, upwind turbulence, `1e-8` absolute linear
+tolerance, `omega minIter 1`, relaxation `0.3/0.3/0.3`, and 48000 iterations
+with two-hour production/four-hour validation caps. These caps did not change
+acceptance criteria or the shared absolute deadline. Actual wall-normal grading
+is derived from first-cell height, domain dimensions and radial cell count;
+historical medium E387 and refined-candidate cell expansion ratios were
+approximately `1.13657` and `1.09272`. Each retained `mesh_parameters.json` is
+authoritative for its geometry and envelope.
+
+The earlier NACA control configurations fixed chord `0.30 m`, Re `500000`,
+alpha `4°`, Tu `0.001`, wake cells `120` and SSTLM unless listed as SST below.
+Their common settings were linear relative tolerance zero,
+`DICGaussSeidel` pressure smoother and one non-orthogonal correction. The base
+control used SIMPLEC, pressure/velocity/turbulence relaxation `1/0.9/0.9`,
+absolute linear tolerance `1e-8`, and 2000-iteration/900-second caps.
+All variants retained their prescribed residual and QC limits.
+
+| NACA control | Effective changes from the stated parent |
+| --- | --- |
+| Upwind | Base control + upwind turbulence transport |
+| Precision | Upwind + absolute linear tolerance `1e-11` |
+| Damped transition | Upwind + ReThetat/gammaInt relaxation `0.2` |
+| Corrected | Upwind + corrected Laplacian and normal gradients |
+| Classic corrected | Corrected + classic SIMPLE, relaxation `0.3/0.3/0.3`, caps 6000 iterations / 1800 seconds |
+| Classic precision | Classic corrected + tolerance `1e-11`, caps 9000 / 900 seconds |
+| Classic unlimited | Classic precision + tolerance restored to `1e-8`, manual unlimited Gauss linear gradients, warm start from iteration 6000 |
+| Gauss-gradient control | Corrected + manual unlimited Gauss linear gradients, `purgeWrite 0`, raw fields retained |
+| SST control | Base control + `kOmegaSST`, upwind turbulence |
+| SST corrected | SST control + manually corrected terms, 2600-iteration cap |
+| SST precision | SST corrected + absolute linear tolerance `1e-11` |
+
+Earlier E387 controls used reference chord `0.3048 m`, Re bounds
+`200000–1000000`, alpha `−4–10°`, Tu `0.001–0.005`, wake cells `200` and SSTLM.
+Their base used SIMPLEC, relaxation `1/0.9/0.9`, absolute/relative linear
+tolerances `1e-8/0`, and 6000-iteration/1800-second caps.
+
+| E387 control | Effective changes from the stated parent |
+| --- | --- |
+| Relaxed | Base + classic SIMPLE, pressure `0.3`, velocity/turbulence `0.5` |
+| Upwind | Base + upwind turbulence transport |
+| Upwind damped | Upwind + velocity/turbulence relaxation `0.5` |
+| Damped transition | Upwind + ReThetat/gammaInt relaxation `0.2` |
+| Corrected | Upwind + corrected Laplacian and normal gradients |
+| Classic corrected | Corrected + classic SIMPLE, relaxation `0.3/0.3/0.3` |
+| Classic Gauss-gradient | Classic corrected + manual Gauss linear gradients, caps 15000 / 900 seconds, `purgeWrite 0`; warm start 12000 with at most 3000 additional iterations |
+| Classic omega precision | Classic corrected + manual omega-only tolerance `1e-11` (other equations `1e-8`), caps 10000 / 900 seconds, `purgeWrite 0`; source 5000 had been purged, so iteration 7000 was used, with at most 3000 additional iterations |
+
+The retained NACA study/diagnostic provenance and E387 diagnostic/stop receipts,
+rendered `system` dictionaries and reports record the exact effective inputs,
+manual edits, donor states and outcomes. They must accompany any later archival;
+warm controls and failed studies remain ineligible as production labels.
+
+## Earlier repair status
+
+Recorded status: 2026-10-08 16:59 Asia/Yerevan (12:59 UTC).
 
 **The workflow is not yet qualified for production model training.** The V4
 nine-study formal run finished on October 2 with **six accepted and three

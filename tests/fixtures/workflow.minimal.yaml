@@ -1,6 +1,6 @@
-base: workflow.uav.yaml
+base: ../../config/workflow.uav.yaml
 project:
-  root: work/example
+  root: work/test_fixture
 airfoils:
   input_dir: data/raw_airfoils
   naca_codes:
@@ -12,4 +12,4 @@ airfoils:
 sampling:
   cases_per_airfoil: 8
 campaign:
-  validation_gate: work/example_validation/validation_gate.json
+  validation_gate: work/test_fixture_validation/validation_gate.json
