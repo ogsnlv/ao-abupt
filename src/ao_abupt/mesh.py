@@ -5,6 +5,8 @@ import json
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,10 @@ import numpy as np
 
 from .airfoil import write_obj_ribbon
 from .config import ensure_project_dirs
+from .geometry_catalog import geometry_digest, sha256_file
 from .physics import first_cell_height_for_y_plus, geometric_grading_for_first_cell
+
+MAX_ASPECT_RATIO = 100_000
 
 BLOCK_MESH_TEMPLATE = r'''/*--------------------------------*- C++ -*----------------------------------*\
   =========                 |
@@ -301,7 +306,7 @@ def _check_mesh_metrics(
             f"non-orthogonality {metrics['max_non_orthogonality']:.3g} > "
             f"{max_non_orthogonality:.3g}"
         )
-    determinant_floor, aspect_limit = 1e-12, 100000
+    determinant_floor, aspect_limit = 1e-12, MAX_ASPECT_RATIO
     if metrics["min_determinant"] < determinant_floor:
         failures.append(f"determinant {metrics['min_determinant']:.3g} < {determinant_floor:g}")
     if metrics["max_aspect_ratio"] > aspect_limit:
@@ -514,6 +519,8 @@ runApplication checkMesh -allGeometry -allTopology
 
     parameters = {
         "configuration_sha256": _mesh_signature(cfg),
+        "geometry_sha256": geometry_digest(contour),
+        "block_mesh_sha256": sha256_file(mesh_dir / "system" / "blockMeshDict"),
         "check_mesh_accepted": False,
         "airfoil_id": airfoil_dir.name,
         "chord_m": chord,
@@ -541,8 +548,14 @@ runApplication checkMesh -allGeometry -allTopology
     return parameters
 
 
+def _mesh_files(mesh_dir: Path) -> dict[str, str]:
+    poly = mesh_dir / "constant/polyMesh"
+    return {name: sha256_file(poly / name) for name in ("boundary", "faces", "neighbour", "owner", "points")}
+
+
 def build_meshes(cfg: dict[str, Any], execute: bool = False, overwrite: bool = False,
-                 airfoil_ids: set[str] | None = None, timeout_seconds: float = 300) -> list[Path]:
+                 airfoil_ids: set[str] | None = None, timeout_seconds: float = 300,
+                 stopped: Callable[[], bool] | None = None) -> list[Path]:
     paths = ensure_project_dirs(cfg)
     airfoil_dirs = sorted(path.parent for path in paths["airfoils"].glob("*/metadata.json"))
     if airfoil_ids is not None:
@@ -563,21 +576,45 @@ def build_meshes(cfg: dict[str, Any], execute: bool = False, overwrite: bool = F
             render_mesh_case(airfoil_dir, mesh_dir, cfg)
         elif execute:
             prior = json.loads((mesh_dir / "mesh_parameters.json").read_text())
-            if prior.get("configuration_sha256") != _mesh_signature(cfg):
+            with np.load(airfoil_dir / "geometry.npz") as source:
+                shape = geometry_digest(source["contour"])
+            if (prior.get("configuration_sha256") != _mesh_signature(cfg)
+                    or prior.get("geometry_sha256") != shape
+                    or prior.get("block_mesh_sha256") != sha256_file(mesh_dir / "system/blockMeshDict")):
                 raise RuntimeError(f"Mesh configuration changed for {airfoil_dir.name}; use a new work root or explicit --overwrite")
+            if prior.get("check_mesh_accepted") is True:
+                metrics = _check_mesh_metrics((mesh_dir / "log.checkMesh").read_text(),
+                                              float(cfg["mesh"]["check_mesh_max_non_orthogonality"]))
+                if prior.get("check_mesh") != metrics or prior.get("poly_mesh_sha256") != _mesh_files(mesh_dir):
+                    raise RuntimeError(f"Accepted mesh changed on disk: {mesh_dir}")
+                completed.append(mesh_dir)
+                continue
         if execute:
+            # RunFunctions skips a stage whenever its log exists, even on a
+            # killed process. Only retry unaccepted stages from a clean grid.
+            for stage in ("blockMesh", "transformPoints", "extrudeMesh", "checkMesh"):
+                (mesh_dir / f"log.{stage}").unlink(missing_ok=True)
+            if (mesh_dir / "constant/polyMesh").is_dir():
+                shutil.rmtree(mesh_dir / "constant/polyMesh")
+            deadline = time.monotonic() + timeout_seconds
             process = subprocess.Popen(["./Allmesh"], cwd=mesh_dir, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        start_new_session=True)
-            try:
-                stdout, stderr = process.communicate(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                from .runner import terminate_session
-                terminate_session(process.pid)
-                stdout, stderr = process.communicate()
-                (mesh_dir / "mesh_build.stdout.log").write_text(stdout)
-                (mesh_dir / "mesh_build.stderr.log").write_text(stderr)
-                raise RuntimeError(f"Mesh generation exceeded {timeout_seconds:g}s: {mesh_dir}")
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (stopped is not None and stopped()):
+                    from .runner import terminate_session
+                    terminate_session(process.pid)
+                    stdout, stderr = process.communicate()
+                    (mesh_dir / "mesh_build.stdout.log").write_text(stdout)
+                    (mesh_dir / "mesh_build.stderr.log").write_text(stderr)
+                    reason = f"exceeded {timeout_seconds:g}s" if remaining <= 0 else "interrupted"
+                    raise RuntimeError(f"Mesh generation {reason}: {mesh_dir}")
+                try:
+                    stdout, stderr = process.communicate(timeout=min(remaining, 1.0))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
             (mesh_dir / "mesh_build.stdout.log").write_text(stdout, encoding="utf-8")
             (mesh_dir / "mesh_build.stderr.log").write_text(stderr, encoding="utf-8")
             if process.returncode != 0:
@@ -590,10 +627,13 @@ def build_meshes(cfg: dict[str, Any], execute: bool = False, overwrite: bool = F
             parameters_path = mesh_dir / "mesh_parameters.json"
             parameters = json.loads(parameters_path.read_text(encoding="utf-8"))
             parameters["check_mesh"] = metrics
+            parameters["poly_mesh_sha256"] = _mesh_files(mesh_dir)
             parameters["check_mesh_accepted"] = True
             parameters["mesh_quality_policy"] = metrics["policy"]
-            parameters_path.write_text(
+            temporary = parameters_path.with_suffix(".tmp")
+            temporary.write_text(
                 json.dumps(parameters, indent=2, sort_keys=True), encoding="utf-8"
             )
+            temporary.replace(parameters_path)
         completed.append(mesh_dir)
     return completed

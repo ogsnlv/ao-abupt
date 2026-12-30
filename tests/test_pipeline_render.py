@@ -4,11 +4,11 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from aerofoam_upt.case import render_case
-from aerofoam_upt.config import load_config, read_config
-from aerofoam_upt.doe import generate_manifest
-from aerofoam_upt.mesh import build_meshes
-from aerofoam_upt.prepare import prepare_airfoils
+from ao_abupt.case import render_case
+from ao_abupt.config import load_config, read_config
+from ao_abupt.doe import generate_manifest
+from ao_abupt.mesh import build_meshes
+from ao_abupt.prepare import prepare_airfoils
 
 
 def test_render_pipeline_without_openfoam(tmp_path: Path):

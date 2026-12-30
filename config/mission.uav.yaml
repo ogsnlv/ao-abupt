@@ -1,0 +1,25 @@
+# Research assumptions for the illustrative 2D section in docs/RESEARCH_PLAN.md.
+physical_chord_m: 0.30
+lift_newton_per_m: 24.5166
+phases:
+  - {name: loiter, duration_min: 45, speed_m_s: 15}
+  - {name: cruise, duration_min: 10, speed_m_s: 22}
+  - {name: dash, duration_min: 5, speed_m_s: 32}
+turbulence_intensities: [0.001, 0.003, 0.005]
+nominal_turbulence_intensity: 0.003
+objective: robust
+alpha_deg: [-4, 10]
+max_abs_cm: 0.12
+lift_tolerance: 0.0001
+min_lift_slope_per_degree: 0.01
+scan_points: 15
+max_root_iterations: 24
+# Additional pilot design limits, applied alongside the dataset's airfoil limits.
+geometry:
+  min_thickness_over_c: 0.06
+  max_thickness_over_c: 0.20
+  max_abs_camber_over_c: 0.08
+  spar_x_over_c: 0.30
+  min_spar_thickness_over_c: 0.06
+  min_le_radius_over_c: 0.001
+  max_body_curvature_times_c: 45.0

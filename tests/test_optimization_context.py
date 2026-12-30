@@ -10,6 +10,7 @@ import torch
 from ab_upt import optimization_example as optimization
 from ab_upt.cst_torch import DifferentiableCSTAirfoil
 from ab_upt.dataset_adapter import FLOW_CONVENTION, ABUPTAirfoilDataset, fidelity_from_schema
+from ab_upt.training import CHECKPOINT_FORMAT_VERSION, signature_digest
 
 
 def checkpoint():
@@ -24,9 +25,11 @@ def checkpoint():
     normalization = {name: {"mean": [0.] * width, "std": [1.] * width} for name, width in
                      (("condition", 5), ("surface_cp", 1), ("surface_ctau", 2), ("cst_vector", 18))}
     normalization["cst_vector"].update(min=[-1.] * 18, max=[1.] * 18)
+    signature = {"model": model.copy(), "sampling": sampling, "training": {"seed": 31}}
     return {"model_config": model, "flow_convention": FLOW_CONVENTION, "fidelity": fidelity,
             "data_info": {"fidelity": fidelity, "fingerprint": "trained-data"},
-            "signature": {"model": model.copy(), "sampling": sampling, "training": {"seed": 31}},
+            "format_version": CHECKPOINT_FORMAT_VERSION, "training_source_sha256": {"fixture": "a" * 64},
+            "signature": signature, "training_configuration_sha256": signature_digest(signature),
             "normalization": normalization}
 
 
@@ -109,6 +112,25 @@ def test_optimizer_refuses_geometry_outside_its_differentiable_basis(tmp_path, m
     contour = DifferentiableCSTAirfoil(n_points_per_side=17)(vector).numpy()
     contour[4, 1] += .01
     np.savez(tmp_path / "sample.npz", cst_vector=vector.numpy(), geometry_xy=contour)
-    pd.DataFrame([{"split": "train", "result_path": "sample.npz"}]).to_csv(tmp_path / "index.csv", index=False)
+    pd.DataFrame([{"split": "train", "airfoil_id": "fixture", "result_path": "sample.npz"}]).to_csv(tmp_path / "index.csv", index=False)
     with pytest.raises(ValueError, match="differentiable CST basis"):
         optimization.main("trusted.pt", str(tmp_path))
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_optimization_uses_training_dataset_unless_overridden(tmp_path, monkeypatch, explicit):
+    monkeypatch.chdir(tmp_path)
+    expected = tmp_path / ("different" if explicit else "campaign/dataset")
+    if not explicit:
+        config = tmp_path / "config/training.uav.yaml"
+        config.parent.mkdir()
+        config.write_text("dataset_dir: ../campaign/dataset\noutput_dir: ../model\n")
+
+    def inspect_inputs(checkpoints, dataset_dir, device):
+        assert checkpoints == ["example.pt"]
+        assert str(dataset_dir) == str(expected)
+        raise ValueError("verified dataset path")
+
+    monkeypatch.setattr(optimization, "load_predictors", inspect_inputs)
+    with pytest.raises(ValueError, match="verified dataset path"):
+        optimization.main("example.pt", dataset_dir=expected if explicit else None, device="cpu")

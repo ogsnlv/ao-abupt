@@ -17,6 +17,8 @@ from ab_upt.training import (
     run_training,
     validate_dataset,
 )
+from ao_abupt.cst import CSTParameters, coordinates_from_cst
+from ao_abupt.geometry_catalog import geometry_digest
 
 
 def make_dataset(root: Path) -> Path:
@@ -24,14 +26,18 @@ def make_dataset(root: Path) -> Path:
     rows = []
     rng = np.random.default_rng(17)
     angle = np.linspace(0, 2 * np.pi, 13, dtype=np.float32)
-    geometry = np.column_stack((0.5 + 0.5 * np.cos(angle), 0.1 * np.sin(angle)))
-    surface = (geometry[:-1] + geometry[1:]) / 2
     normals = np.column_stack((np.cos(angle[:-1]), np.sin(angle[:-1])))
     for index, split in enumerate(("train", "train", "validation", "test")):
         path = root / f"{index:020x}.npz"
         offset = (0, 2, 10, 20)[index]
+        cst = CSTParameters(np.full(8, .155 + .005 * index), np.full(8, -.14 - .005 * index))
+        geometry = coordinates_from_cst(cst, 7)
+        surface = (geometry[:-1] + geometry[1:]) / 2
+        identity = {"case_id": path.stem, "airfoil_id": f"foil{index}", "geometry_group": f"group{index}",
+                        "geometry_sha256": geometry_digest(geometry), "split": split}
+        physical = [10 ** (5.5 + 0.1 * index), .1 + .01 * index, np.rad2deg(.02 * index), .001]
         np.savez_compressed(
-            path,
+            path, **identity, physical_condition=physical,
             flow_convention=np.array(FLOW_CONVENTION),
             qc_passed=np.array(True),
             solver_family=np.array("incompressible_steady_rans"),
@@ -39,7 +45,7 @@ def make_dataset(root: Path) -> Path:
             pressure_convention=np.array("kinematic_gauge"),
             wall_shear_convention=np.array("kinematic_m2_s2"),
             geometry_xy=geometry,
-            cst_vector=np.linspace(-0.2, 0.2, 18, dtype=np.float32) + index * 0.01,
+            cst_vector=cst.vector().astype(np.float32),
             condition=np.array([5.5 + 0.1 * index, 0.1 + 0.01 * index,
                                 np.sin(0.02 * index), np.cos(0.02 * index), -3.0], dtype=np.float32),
             surface_xy=surface,
@@ -53,11 +59,12 @@ def make_dataset(root: Path) -> Path:
             volume_vorticity=rng.normal(0, 0.1, 24).astype(np.float32),
             coefficients=np.array([-0.5, 0.01, 0.0], dtype=np.float32),
         )
-        rows.append({"case_id": f"{index:020x}", "airfoil_id": f"foil{index}",
-                     "split": split, "result_path": path.name,
+        rows.append({**identity, "reynolds": physical[0], "mach": physical[1],
+                     "alpha_deg": physical[2], "turbulence_intensity": physical[3],
+                     "cl": -.5, "cd": .01, "cm": 0., "result_path": path.name,
                      "result_sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     pd.DataFrame(rows).to_csv(root / "index.csv", index=False)
-    (root / "schema.json").write_text(json.dumps({"flow_convention": FLOW_CONVENTION,
+    (root / "schema.json").write_text(json.dumps({"version": 3, "flow_convention": FLOW_CONVENTION,
         "solver_family": "incompressible_steady_rans", "pressure_convention": "kinematic_gauge",
         "turbulence_model": "kOmegaSSTLM",
         "wall_shear_convention": "kinematic_m2_s2"}))
@@ -230,7 +237,7 @@ def test_actual_upstream_train_resume_and_heldout_metrics(tmp_path):
 
 
 def test_resume_rejects_changed_training_identity_and_legacy_checkpoints(tmp_path, monkeypatch):
-    from aerofoam_upt import campaign
+    from ao_abupt import campaign
 
     pytest.importorskip("torch_geometric")
     pytest.importorskip("torch_scatter")
@@ -373,3 +380,90 @@ def test_interrupted_final_metrics_write_recovers_from_committed_checkpoint(tmp_
     assert splits == ["validation", "test", "test"]
     assert run_training(config, resume=checkpoint) == completed
     assert splits == ["validation", "test", "test"]  # committed completion does not retest
+
+
+@pytest.mark.parametrize("column,value", [
+    ("alpha_deg", 80.), ("alpha_deg", 360.), ("reynolds", 22.), ("mach", .001),
+    ("turbulence_intensity", .008), ("cd", .013), ("geometry_group", "other-group"),
+    ("case_id", "other-case"), ("airfoil_id", "other-shape"), ("geometry_sha256", "a" * 64),
+])
+def test_index_must_agree_with_verified_npz(tmp_path, column, value):
+    root = make_dataset(tmp_path / "data")
+    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str})
+    frame.loc[0, column] = value
+    frame.to_csv(root / "index.csv", index=False)
+    with pytest.raises(ValueError, match="condition|coefficients|identity"):
+        validate_dataset(root)
+
+
+def test_copied_sample_cannot_cross_splits_under_new_ids(tmp_path):
+    root = make_dataset(tmp_path / "data")
+    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str})
+    (root / frame.loc[3, "result_path"]).write_bytes((root / frame.loc[0, "result_path"]).read_bytes())
+    frame.loc[3, "result_sha256"] = frame.loc[0, "result_sha256"]
+    frame.to_csv(root / "index.csv", index=False)
+    with pytest.raises(ValueError, match="Duplicate sample content"):
+        validate_dataset(root)
+
+
+def test_geometry_digest_cannot_cross_splits(tmp_path):
+    root = make_dataset(tmp_path / "data")
+    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str})
+    frame.loc[3, "geometry_sha256"] = frame.loc[0, "geometry_sha256"]
+    frame.to_csv(root / "index.csv", index=False)
+    with pytest.raises(ValueError, match="Geometry leakage"):
+        validate_dataset(root)
+
+
+@pytest.mark.parametrize("name,value,reason", [
+    ("condition", np.array([5.5, .1, .8, .6, -3.]), "condition"),
+    ("qc_passed", np.array(False), "QC"),
+    ("qc_passed", np.array(1), "QC"),
+    ("surface_ds_over_c", np.zeros(12), "weights"),
+    ("geometry_xy", np.zeros((13, 2)), "geometry digest"),
+    ("volume_velocity", np.zeros((28, 2)), "shape mismatch"),
+])
+def test_updated_digest_does_not_make_invalid_arrays_acceptable(tmp_path, name, value, reason):
+    root = make_dataset(tmp_path / "data")
+    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str})
+    path = root / frame.loc[0, "result_path"]
+    with np.load(path, allow_pickle=False) as sample:
+        payload = dict(sample)
+    payload[name] = value
+    np.savez(path, **payload)
+    frame.loc[0, "result_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    frame.to_csv(root / "index.csv", index=False)
+    with pytest.raises(ValueError, match=reason):
+        validate_dataset(root)
+
+
+@pytest.mark.parametrize("change", ["none", "side", "normal", "order", "nonbinary"])
+def test_dataset_validates_serialized_surface_layout(tmp_path, change):
+    root = make_dataset(tmp_path / "data")
+    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str}, float_precision="round_trip")
+    path = root / frame.loc[0, "result_path"]
+    with np.load(path, allow_pickle=False) as original:
+        data = dict(original)
+    segments = np.diff(data["geometry_xy"], axis=0)
+    lengths = np.linalg.norm(segments, axis=1)
+    normals = np.column_stack((segments[:, 1], -segments[:, 0])) / lengths[:, None]
+    data["surface_normal"] = normals
+    data["surface_is_upper"] = (normals[:, 1] > 0).astype(np.uint8)
+    if change == "side":
+        data["surface_is_upper"][0] = 0
+    elif change == "normal":
+        data["surface_normal"][0] *= -1
+    elif change == "order":
+        for key, array in data.items():
+            if key.startswith("surface_"):
+                array[[0, 1]] = array[[1, 0]]
+    elif change == "nonbinary":
+        data["surface_is_upper"][0] = 2
+    np.savez_compressed(path, **data)
+    frame.loc[0, "result_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    frame.to_csv(root / "index.csv", index=False)
+    if change == "none":
+        validate_dataset(root)
+    else:
+        with pytest.raises(ValueError, match="Surface faces|Surface side"):
+            validate_dataset(root)

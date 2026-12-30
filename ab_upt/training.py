@@ -18,20 +18,29 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import torch
 import yaml
 from torch.utils.data import DataLoader
 
-from aerofoam_upt.dataset import train_normalization
+from ao_abupt.dataset import (
+    COEFFICIENT_COLUMNS,
+    CONDITION_COLUMNS,
+    DATASET_VERSION,
+    IDENTITY_COLUMNS,
+    read_index,
+    train_normalization,
+    training_support,
+    validate_index,
+    verify_file,
+)
 
 from .dataset_adapter import (
     FLOW_CONVENTION,
     ABUPTAirfoilDataset,
     collate_single,
     fidelity_from_schema,
+    integrate_pitching_moment,
     integrate_surface_coefficients,
-    validate_sample_fidelity,
 )
 
 FIELDS = {
@@ -82,69 +91,24 @@ def validate_dataset(dataset_dir: str | Path) -> tuple[dict, dict]:
             "and extraction instead of relabeling the schema."
         )
     fidelity = fidelity_from_schema(schema)
-    frame = pd.read_csv(root / "index.csv", dtype={"case_id": str, "airfoil_id": str})
-    required = {"case_id", "airfoil_id", "split", "result_path", "result_sha256"}
-    if not required.issubset(frame.columns):
-        raise ValueError(f"Dataset index is missing columns: {required - set(frame.columns)}")
-    if frame["case_id"].duplicated().any():
-        raise ValueError("Dataset contains duplicate case IDs")
-    if frame["result_path"].duplicated().any():
-        raise ValueError("The same result file occurs more than once in the dataset")
-    if frame[list(required)].isna().any().any():
-        raise ValueError("Dataset index contains missing IDs, splits, or result paths")
+    if schema.get("version") != DATASET_VERSION:
+        raise ValueError("Unsupported dataset schema. Re-extract and repack samples with embedded identities.")
+    frame = read_index(root / "index.csv")
+    validate_index(frame, all_splits=True)
+    if "training_support" in schema:
+        saved = schema["training_support"]
+        support = training_support(frame, saved["binning"], saved["requirements"])
+        if not support["passed"]:
+            raise ValueError("Insufficient training coverage. " + ". ".join(support["reasons"]))
+        if dict(support, binning=saved["binning"]) != saved:
+            raise ValueError("Training coverage differs from the packed index")
     counts = frame["split"].value_counts().to_dict()
-    if set(counts) != {"train", "validation", "test"}:
-        raise ValueError("Nonempty train, validation and test splits are required")
-    if frame.groupby("airfoil_id")["split"].nunique().max() != 1:
-        raise ValueError("Geometry leakage: an airfoil occurs in multiple splits")
-    if "geometry_group" in frame and frame.groupby("geometry_group")["split"].nunique().max() > 1:
-        raise ValueError("Geometry leakage: a geometry family occurs in multiple splits")
-    names = ("condition", "cst_vector", *FIELDS.values(), "coefficients")
     sample_identity = []
-    expected_width = {"condition": 5, "surface_ctau": 2, "volume_velocity": 2,
-                      "coefficients": 3}
     for row in frame.to_dict("records"):
-        path = _result_path(root, row["result_path"])
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != row["result_sha256"]:
-            raise ValueError(f"Dataset sample checksum mismatch: {path}")
-        sample_identity.append([row["case_id"], row["airfoil_id"], row["split"],
-                                row.get("geometry_group"), digest.hexdigest()])
-        # Check all splits for corrupt/nonfinite labels before allocating the GPU.
-        with np.load(path, allow_pickle=False) as sample:
-            validate_sample_fidelity(sample, fidelity)
-            if ("qc_passed" not in sample or sample["qc_passed"].shape != () or
-                    sample["qc_passed"].dtype.kind != "b" or sample["qc_passed"].item() is not True):
-                raise ValueError(f"Sample lacks accepted extraction QC: {path}")
-            if "flow_convention" not in sample or str(sample["flow_convention"].item()) != FLOW_CONVENTION:
-                raise ValueError(f"Sample has missing or incompatible flow convention: {path}")
-            for name in (*names, "geometry_xy", "surface_xy", "surface_normal",
-                         "surface_ds_over_c", "volume_xy"):
-                if name not in sample or not np.isfinite(sample[name]).all() or sample[name].size == 0:
-                    raise ValueError(f"Missing, empty or nonfinite {name}: {path}")
-            for name, width in expected_width.items():
-                if sample[name].shape[-1] != width:
-                    raise ValueError(f"Wrong channel count for {name}: {path}")
-            if sample["condition"].shape != (5,) or sample["coefficients"].shape != (3,):
-                raise ValueError(f"Condition and coefficient metadata must be 1D vectors: {path}")
-            if sample["geometry_xy"].ndim != 2 or sample["geometry_xy"].shape[1] != 2:
-                raise ValueError(f"Expected 2D geometry coordinates: {path}")
-            surface_count = len(sample["surface_xy"])
-            if (sample["surface_normal"].shape != (surface_count, 2) or
-                    sample["surface_ds_over_c"].shape != (surface_count,)):
-                raise ValueError(f"Surface quadrature does not match surface queries: {path}")
-            for prefix in ("surface", "volume"):
-                n_points = len(sample[f"{prefix}_xy"])
-                if sample[f"{prefix}_xy"].shape != (n_points, 2):
-                    raise ValueError(f"Expected 2D {prefix} coordinates: {path}")
-                for name in FIELDS.values():
-                    if name.startswith(prefix) and len(sample[name]) != n_points:
-                        raise ValueError(f"Point/label mismatch in {name}: {path}")
-            if np.any(sample["surface_ds_over_c"] <= 0):
-                raise ValueError(f"Surface integration weights must be positive: {path}")
+        verify_file(_result_path(root, row["result_path"]), row, fidelity)
+        sample_identity.append([*(row[key] for key in IDENTITY_COLUMNS), row.get("family_group"),
+                                *(float(row[key]) for key in (*CONDITION_COLUMNS, *COEFFICIENT_COLUMNS)),
+                                row["result_sha256"]])
     normalization = train_normalization(_result_path(root, row["result_path"])
                                         for row in frame.to_dict("records") if row["split"] == "train")
     identity = {"samples": sample_identity, "schema": schema}
@@ -191,8 +155,8 @@ def predicted_pitching_moment(dataset: ABUPTAirfoilDataset, prediction: dict, au
         raise ValueError("Moment integration requires all surface queries")
     cp = dataset.denormalize("surface_cp", prediction["surface_query_pressure"].float())
     ctau = dataset.denormalize("surface_ctau", prediction["surface_query_wallshearstress"].float())
-    force = (-cp * auxiliary["surface_query_normal"] + ctau) * auxiliary["surface_query_ds_over_c"][:, None]
-    return (surface_xy[:, 1] * force[:, 0] - (surface_xy[:, 0] - .25) * force[:, 1]).sum()
+    return integrate_pitching_moment(cp, ctau, auxiliary["surface_query_normal"],
+                                    auxiliary["surface_query_ds_over_c"], surface_xy)
 
 
 def objective(dataset: ABUPTAirfoilDataset, prediction: dict, target: dict,
@@ -305,8 +269,12 @@ def _save_json_atomic(path: Path, content: dict) -> None:
     os.replace(temporary, path)
 
 
+def signature_digest(signature: dict) -> str:
+    return hashlib.sha256(json.dumps(signature, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def run_training(config: dict, *, resume: str | Path | None = None,
-                 epochs_this_run: int | None = None) -> dict:
+                 epochs_this_run: int | None = None, evaluate_test: bool = True) -> dict:
     """Run actual upstream AB-UPT; `epochs_this_run` allows a planned pause.
 
     Checkpoints resume at completed epoch boundaries and contain optimizer,
@@ -314,7 +282,7 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     the training implementation identity.
     Only load trusted local checkpoints (torch serialization contains pickle).
     """
-    from aerofoam_upt.campaign import _training_source_hashes
+    from ao_abupt.campaign import _training_source_hashes
 
     from .model_2d_conditioned import AnchoredBranchedUPT
 
@@ -350,7 +318,8 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     if float(config.get("loss", {}).get("coefficient_weight", 0)) and sampling.get("surface_queries") is not None:
         raise ValueError("Coefficient loss requires sampling.surface_queries: null")
     datasets = {}
-    for split in ("train", "validation", "test"):
+    splits = ("train", "validation", "test") if evaluate_test else ("train", "validation")
+    for split in splits:
         options = dict(sampling)
         if split != "train":
             options["volume_queries"] = evaluation_queries
@@ -370,8 +339,7 @@ def run_training(config: dict, *, resume: str | Path | None = None,
     signature = {"model": model_config, "sampling": config.get("sampling", {}),
                  "loss": config.get("loss", {}),
                  "training": {key: value for key, value in training.items() if key != "device"}}
-    configuration_hash = hashlib.sha256(
-        json.dumps(signature, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    configuration_hash = signature_digest(signature)
     if resume is not None:
         state = torch.load(resume, map_location=device, weights_only=False)
         # The selected best checkpoint must belong to the same implementation
@@ -447,7 +415,7 @@ def run_training(config: dict, *, resume: str | Path | None = None,
         # evaluation. A normal resume of a finished run returns saved metrics.
         end_epoch = start_epoch
         metrics_file = output / "test_metrics.json"
-        if metrics_file.is_file():
+        if evaluate_test and metrics_file.is_file():
             return json.loads(metrics_file.read_text())
     for epoch in range(start_epoch, end_epoch):
         started = time.monotonic()
@@ -529,15 +497,16 @@ def run_training(config: dict, *, resume: str | Path | None = None,
                 "training_configuration_sha256": configuration_hash,
                 "epochs_without_improvement": epochs_without_improvement,
                 "checkpoint": str(output / "last.pt")}
-    state = torch.load(output / "best.pt", map_location=device, weights_only=False)
-    model.load_state_dict(state["model"])
-    test = evaluate(model, datasets["test"], device, precision, config.get("loss", {}))
     result = {"status": "completed", "best_epoch": best_epoch, "global_step": global_step,
               "training_source_sha256": training_sources,
               "training_configuration_sha256": configuration_hash,
               "completed_epochs": completed_epochs, "termination_reason": termination_reason,
               "epochs_without_improvement": epochs_without_improvement,
-              "best_validation_loss": best_loss, "test": test,
+              "best_validation_loss": best_loss,
               "checkpoint": str(output / "best.pt"), "data_info": data_info}
-    _save_json_atomic(output / "test_metrics.json", result)
+    if evaluate_test:
+        state = torch.load(output / "best.pt", map_location=device, weights_only=False)
+        model.load_state_dict(state["model"])
+        result["test"] = evaluate(model, datasets["test"], device, precision, config.get("loss", {}))
+        _save_json_atomic(output / "test_metrics.json", result)
     return result

@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -16,9 +17,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from aerofoam_upt import campaign, runner
-from aerofoam_upt.config import config_sha256, ensure_project_dirs
-from aerofoam_upt.physics import solver_family_metadata
+from ao_abupt import campaign, runner
+from ao_abupt.config import config_sha256, ensure_project_dirs
+from ao_abupt.dataset import CONDITION_COLUMNS, IDENTITY_COLUMNS
+from ao_abupt.geometry_catalog import geometry_digest
+from ao_abupt.physics import solver_family_metadata
 
 
 @pytest.fixture
@@ -29,7 +32,7 @@ def campaign_fixture(tmp_path, monkeypatch):
     config_path.write_text("test_configuration: 1\n")
     cfg = {
         "project": {"root": str(tmp_path / "work"), "random_seed": 41},
-        "solver": {"case_timeout_seconds": 30, "family": "incompressible_steady_rans",
+        "solver": {"case_timeout_seconds": None, "family": "incompressible_steady_rans",
                    "turbulence_model": "kOmegaSSTLM"},
         "mesh": {"timeout_seconds": 30},
         "sampling": {"reynolds": [200000., 1000000.], "alpha_deg": [-4., 10.],
@@ -41,8 +44,10 @@ def campaign_fixture(tmp_path, monkeypatch):
     }
     paths = ensure_project_dirs(cfg)
     manifest = paths["manifests"] / "cases.csv"
+    geometry = np.array([[1., 0.], [.5, .06], [0., 0.], [.5, -.06], [1., 0.]])
     frame = pd.DataFrame([
         {"case_id": f"case{i}", "airfoil_id": f"airfoil{i}", "geometry_group": f"group{i}",
+         "geometry_sha256": geometry_digest(geometry),
          "split": split, "status": "planned", "condition_index": 0,
          "reynolds": 300289.0, "mach": 0.07, "alpha_deg": 4.0,
          "turbulence_intensity": 0.0008}
@@ -60,6 +65,7 @@ def campaign_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(campaign, "_cfd_source_hashes", lambda: source_hashes.copy())
     monkeypatch.setattr(campaign, "_training_source_hashes", lambda: {"training.py": "stable"})
     monkeypatch.setattr(campaign, "_validation_reference_hashes", lambda: {"reference.csv": "stable"})
+    monkeypatch.setattr(campaign, "verify_validation_gate", lambda *_: None)
     gate.write_text(json.dumps({"schema_version": campaign.SOURCE_IDENTITY_SCHEMA_VERSION,
                               "pilot_accepted": True,
                               "base_config_sha256": config_sha256(config_path),
@@ -69,7 +75,7 @@ def campaign_fixture(tmp_path, monkeypatch):
     def render(row, case, _mesh, _cfg):
         case.mkdir(parents=True)
         (case / "case.json").write_text(json.dumps({
-            "case_id": row["case_id"], "airfoil_id": row["airfoil_id"],
+            **{key: row[key] for key in (*IDENTITY_COLUMNS, *CONDITION_COLUMNS)},
             "flow_convention": "positive_alpha_positive_z_v1",
             "turbulence_model": _cfg["solver"]["turbulence_model"],
             **solver_family_metadata(_cfg["solver"]["family"]),
@@ -78,7 +84,7 @@ def campaign_fixture(tmp_path, monkeypatch):
 
     run_counts: dict[str, int] = {}
 
-    def solve(case_path, _cfg, *, force):
+    def solve(case_path, _cfg, *, force, deadline):
         case = Path(case_path)
         run_counts[case.name] = run_counts.get(case.name, 0) + 1
         for name in ("100", "VTK", "processor0"):
@@ -88,9 +94,17 @@ def campaign_fixture(tmp_path, monkeypatch):
                 "qc": {"passed": True, "reasons": [],
                        "cl": {"mean": 0.817}, "cd": {"mean": 0.0105}}}
 
-    def extract(_case, target, _cfg):
-        np.savez_compressed(target, qc_passed=np.array(True), fields=np.array([0.8, 0.01]))
-        return {"reference_coefficients": {"cl": 0.817, "cd": 0.0105}}
+    def extract(case, target, _cfg):
+        row = json.loads((case / "case.json").read_text())
+        np.savez_compressed(
+            target, **row, qc_passed=True, geometry_xy=geometry, cst_vector=np.zeros(18),
+            physical_condition=[row[key] for key in CONDITION_COLUMNS],
+            condition=[np.log10(300289.), .07, np.sin(np.deg2rad(4)), np.cos(np.deg2rad(4)), np.log10(.0008)],
+            coefficients=[.817, .0105, -.02], surface_xy=geometry, volume_xy=geometry, surface_normal=geometry,
+            surface_ds_over_c=np.ones(5), surface_cp=np.zeros(5), surface_ctau=geometry,
+            volume_cp=np.zeros(5), volume_velocity=geometry, volume_vorticity=np.zeros(5))
+        return {"reference_coefficients": {"cl": .817, "cd": .0105, "cm": -.02},
+                "result_sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
 
     monkeypatch.setattr(campaign, "render_case", render)
     monkeypatch.setattr(campaign, "_run_one", solve)
@@ -251,6 +265,126 @@ def test_extraction_cannot_accept_invalid_qc_or_nonfinite_samples(
     assert "extraction" not in result
     assert not result.get("prune_raw", False)
     assert (fixture["paths"]["cases"] / row["case_id"] / "100" / "raw-evidence").exists()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("solver", [{}, {"case_timeout_seconds": None}])
+def test_uncapped_case_waits_without_a_fallback_timeout(tmp_path, monkeypatch, stream, solver):
+    script = tmp_path / "Allrun"
+    script.write_text("#!/bin/sh\necho completed\n")
+    script.chmod(0o755)
+    waits = []
+    wait = subprocess.Popen.wait
+
+    def observe_wait(process, timeout=None):
+        waits.append(timeout)
+        return wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", observe_wait)
+    monkeypatch.setattr(runner, "evaluate_case", lambda *_: {"passed": True, "reasons": []})
+    result = runner._run_one(str(tmp_path), {"solver": solver}, force=False, stream=stream)
+    assert waits == [None]
+    assert result["qc"]["passed"]
+    assert (tmp_path / "workflow.stdout.log").read_text() == "completed\n"
+    assert not (tmp_path / ".running").exists()
+
+
+@pytest.mark.parametrize(("case_limit", "budget", "expected"), [
+    (None, math.inf, None),
+    (None, 12_600, 12_600),
+    (None, 0.25, 0.25),
+    (7200, math.inf, 7200),
+    (7200, 12_600, 7200),
+    (7200, 90, 90),
+])
+def test_case_job_uses_actual_remaining_budget_without_changing_config(
+    campaign_fixture, monkeypatch, case_limit, budget, expected,
+):
+    cfg = campaign_fixture["config"]
+    cfg["solver"]["case_timeout_seconds"] = case_limit
+    row = pd.read_csv(campaign_fixture["manifest"]).iloc[0].to_dict()
+    clock = [1_000.]
+    waits = []
+    render = campaign.render_case
+
+    def prepare(*args):
+        render(*args)
+        clock[0] += 10
+
+    class Solver:
+        pid = 999999
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runner.time, "time", lambda: clock[0])
+    monkeypatch.setattr(campaign, "render_case", prepare)
+    monkeypatch.setattr(campaign, "_run_one", runner._run_one)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: Solver())
+    monkeypatch.setattr(runner, "evaluate_case", lambda *_: {"passed": True, "reasons": []})
+    result = campaign._case_job(row, cfg, deadline=clock[0] + 10 + budget, retain_raw=True)
+    assert waits == [expected]
+    assert result["qc"]["passed"] and "extraction" in result
+    assert cfg["solver"]["case_timeout_seconds"] == case_limit
+
+
+def test_expired_campaign_budget_skips_launch_and_preserves_evidence(tmp_path, monkeypatch):
+    previous = tmp_path / "log.simpleFoam"
+    previous.write_text("unfinished")
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *_a, **_k: pytest.fail("launched"))
+    result = runner._run_one(str(tmp_path), {"solver": {}}, force=True, deadline=time.time() - 1)
+    assert result["skipped"] and result["returncode"] == 124
+    assert result["qc"]["reasons"] == ["cfd_wall_time_budget"]
+    assert previous.read_text() == "unfinished"
+    assert not (tmp_path / ".running").exists()
+
+
+def test_solver_exit_124_does_not_imply_a_timeout(tmp_path, monkeypatch):
+    script = tmp_path / "Allrun"
+    script.write_text("#!/bin/sh\nexit 124\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(runner, "evaluate_case", lambda *_: {"passed": True, "reasons": []})
+    result = runner._run_one(str(tmp_path), {"solver": {}}, force=False, deadline=time.time() + 60)
+    assert result["returncode"] == 124
+    assert not result["qc"]["passed"]
+    assert result["qc"]["reasons"] == ["workflow_nonzero_exit"]
+
+
+def test_campaign_budget_requeues_uncapped_solver_without_a_failure(campaign_fixture, monkeypatch):
+    fixture = campaign_fixture
+    render = campaign.render_case
+
+    def prepare(row, case, mesh, cfg):
+        render(row, case, mesh, cfg)
+        script = case / "Allrun"
+        script.write_text("#!/bin/sh\nexec sleep 15\n")
+        script.chmod(0o755)
+
+    def run_with_short_budget(case_path, cfg, *, force, deadline):
+        assert cfg["solver"]["case_timeout_seconds"] is None
+        return runner._run_one(case_path, cfg, force, deadline=min(deadline, time.time() + 0.2))
+
+    monkeypatch.setattr(campaign, "render_case", prepare)
+    monkeypatch.setattr(campaign, "_run_one", run_with_short_budget)
+    monkeypatch.setattr(runner, "evaluate_case", lambda *_: {"passed": False, "reasons": []})
+    with pytest.raises(RuntimeError, match="Only 0 accepted samples"):
+        campaign.run_campaign(str(fixture["config_path"]))
+    frame = pd.read_csv(fixture["manifest"])
+    assert frame.status.value_counts().to_dict() == {"planned": 2, "case_created": 1}
+    assert frame.completion_order.isna().all()
+    status = json.loads((fixture["paths"]["root"] / "campaign_status.json").read_text())
+    assert status["stop_reason"] == "cfd_wall_time_budget"
+    assert status["active_cases"] == 0
+    assert status["counts"] == frame.status.value_counts().to_dict()
+    assert status["failed_cases"] == 0
+    case = Path(frame.loc[frame.status == "case_created", "case_dir"].item())
+    reasons = json.loads((case / "qc.json").read_text())["reasons"]
+    assert "cfd_wall_time_budget" in reasons and "case_time_limit" not in reasons
+    assert not (case / ".running").exists()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Uses Linux process-state checks")
@@ -452,7 +586,7 @@ def test_stop_kills_running_solvers_and_requeues_the_case(campaign_fixture, monk
     fixture = campaign_fixture
     killed = []
 
-    def stopped_solve(case_path, _cfg, *, force):
+    def stopped_solve(case_path, _cfg, *, force, deadline):
         signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
         return {"case_dir": case_path, "returncode": 124, "qc": {"passed": False, "reasons": ["killed"]}}
 
@@ -477,3 +611,54 @@ def test_rerun_of_failed_case_archives_stale_logs_without_force(tmp_path, monkey
     runner._run_one(str(case), {"solver": {}}, force=False)
     assert (case / "log.simpleFoam").read_text() == "new\n"
     assert [path.read_text() for path in case.glob("attempts/*/log.simpleFoam")] == ["old attempt"]
+
+
+def test_failure_stop_survives_an_unchanged_restart(campaign_fixture, monkeypatch):
+    f = campaign_fixture
+    original = pd.read_csv(f["manifest"])
+    frame = pd.concat([original] * 36, ignore_index=True)
+    frame["case_id"] = [f"case{i}" for i in frame.index]
+    frame.loc[:99, "status"] = "extracted"
+    frame.to_csv(f["manifest"], index=False)
+    submitted = []
+
+    def failure(row, *_):
+        submitted.append(row["case_id"])
+        return {"returncode": 1, "qc": {"passed": False, "reasons": ["failure"]}}
+
+    monkeypatch.setattr(campaign, "_case_job", failure)
+    path = str(f["config_path"])
+    with pytest.raises(RuntimeError, match="acceptance-rate gate"):
+        campaign.run_campaign(path)
+    assert len(submitted) == 6
+    plan = json.loads((f["paths"]["root"] / "campaign_plan.json").read_text())
+    assert plan["stop_reason"] == "excessive_case_failures"
+    assert plan["failure_stop"] == {"completed": 100, "failures": 6, "consecutive_failures": 6}
+    assert (pd.read_csv(f["manifest"]).status == "planned").sum() == 2
+    with pytest.raises(RuntimeError, match="acceptance-rate gate"):
+        campaign.run_campaign(path)
+    assert len(submitted) == 6
+
+
+def test_failure_replay_retains_streak_across_processes_and_after_drain():
+    # Manifest order can differ from completion order with multiple workers.
+    frame = pd.DataFrame({"status": ["failed", "extracted", "extraction_failed", "failed"],
+                          "completion_order": [3, 4, 2, 1]})
+    _, failures, streak, halted = campaign._failure_history(frame[frame.completion_order <= 2].copy(),
+                                                            {"stop_after_consecutive_failures": 3})
+    assert (failures, streak, halted) == (2, 2, False)
+    assert campaign._failure_history(frame, {"stop_after_consecutive_failures": 3}) == (1, 3, 0, True)
+    frame.loc[0, "completion_order"] = 4
+    with pytest.raises(RuntimeError, match="completion order"):
+        campaign._failure_history(frame, {})
+
+
+def test_campaign_shortening_persists_on_resume(campaign_fixture):
+    fixture = campaign_fixture
+    path = str(fixture["config_path"])
+    deadline = time.time() + 600
+    for override in (deadline + 200, deadline, deadline + 500, None):
+        assert campaign.run_campaign(path, deadline_epoch=override)["stage"] == "dataset_ready"
+    plan = json.loads((fixture["paths"]["root"] / "campaign_plan.json").read_text())
+    assert plan["deadline_epoch"] == deadline
+    assert max(fixture["run_counts"].values()) == 1

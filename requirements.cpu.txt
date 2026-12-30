@@ -1,0 +1,13 @@
+# Linux x86_64, CPython 3.12. Install from the checkout root into a fresh venv.
+# The three native CPU wheels must match the PyTorch and Python ABIs.
+-e .[dev,train]
+torch @ https://download.pytorch.org/whl/cpu/torch-2.6.0%2Bcpu-cp312-cp312-linux_x86_64.whl#sha256=59e78aa0c690f70734e42670036d6b541930b8eabbaa18d94e090abf14cc4d91
+torch-cluster @ https://data.pyg.org/whl/torch-2.6.0%2Bcpu/torch_cluster-1.6.3%2Bpt26cpu-cp312-cp312-linux_x86_64.whl#sha256=c7b109822b1695f57bbd2e1c9222dcd4ea051f2b762df63f65be369b506f46a7
+torch-scatter @ https://data.pyg.org/whl/torch-2.6.0%2Bcpu/torch_scatter-2.1.2%2Bpt26cpu-cp312-cp312-linux_x86_64.whl#sha256=9e3b2beafd20163bd355c3617c92c8afacb240b59b0d9ae53d6b6b9c3acc0845
+einops==0.8.2
+numpy==2.5.3
+pandas==3.0.6
+PyYAML==6.0.3
+scipy==1.18.1
+pytest==9.1.1
+ruff==0.16.9

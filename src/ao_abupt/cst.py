@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import comb
-from typing import Mapping
 
 import numpy as np
 
@@ -39,7 +39,7 @@ class CSTParameters:
         }
 
     @classmethod
-    def from_mapping(cls, data: Mapping[str, object]) -> "CSTParameters":
+    def from_mapping(cls, data: Mapping[str, object]) -> CSTParameters:
         return cls(
             upper_weights=np.asarray(data["upper_weights"], dtype=float),
             lower_weights=np.asarray(data["lower_weights"], dtype=float),

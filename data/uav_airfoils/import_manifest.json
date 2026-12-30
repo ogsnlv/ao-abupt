@@ -11102,7 +11102,7 @@
     "seed": 20261001
   },
   "source": {
-    "directory": "/home/levon/Desktop/Projects/airfoil_ab_upt_openfoam_workflow/.venv/lib/python3.12/site-packages/aerosandbox/geometry/airfoil/airfoil_database",
+    "directory": "aerosandbox/geometry/airfoil/airfoil_database",
     "inventory_sha256": "41f446d9afd7330e35e3a1b4d6d09cedea726a73dd7c123c8b2d1d57d2963427",
     "kind": "aerosandbox_airfoil_database",
     "upstream": "https://github.com/peterdsharpe/AeroSandbox",

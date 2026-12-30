@@ -3,6 +3,9 @@ project:
   root: work/test_fixture
 airfoils:
   input_dir: data/raw_airfoils
+  import_manifest_sha256: null
+  expected_pinned_sources: null
+  expected_geometries: null
   naca_codes:
   - '0012'
   - '2412'
@@ -12,4 +15,7 @@ airfoils:
 sampling:
   cases_per_airfoil: 8
 campaign:
+  minimum_train_bin_fraction: 0
+  minimum_conditions_per_geometry: 1
+  minimum_supported_groups: null
   validation_gate: work/test_fixture_validation/validation_gate.json

@@ -1,16 +1,38 @@
 """Gradient-based CST optimization over an operating envelope using trained AB-UPT."""
 from __future__ import annotations
 
+import json
+import math
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import torch
+import yaml
 
+from ao_abupt.dataset import read_index
+from ao_abupt.geometry_catalog import sha256_file
+
+from .coefficient_model import coefficient_predictor
 from .cst_torch import DifferentiableCSTAirfoil
-from .dataset_adapter import fidelity_from_schema, integrate_surface_coefficients
+from .dataset_adapter import (
+    fidelity_from_schema,
+    integrate_pitching_moment,
+    integrate_surface_coefficients,
+)
+from .design_space import InfeasibleDesign, ShapeSupport, check_geometry
+from .mission import Mission
 from .model_2d_conditioned import AnchoredBranchedUPT
-from .training import FLOW_CONVENTION, validate_dataset
+from .optimization import optimize_mission
+from .training import (
+    CHECKPOINT_FORMAT_VERSION,
+    FLOW_CONVENTION,
+    _save_json_atomic,
+    signature_digest,
+    validate_dataset,
+)
+from .training import (
+    load_config as load_training_config,
+)
 
 
 def checkpoint_sampling(state: dict) -> dict:
@@ -96,8 +118,9 @@ def evaluate_envelope(
     volume_anchors: torch.Tensor,
     volume_query: torch.Tensor,
     sampling: dict,
+    *, include_moment: bool = False,
 ) -> torch.Tensor:
-    """Return `[n_conditions, 2]` with differentiable `[Cl, Cd]` values."""
+    """Return differentiable Cl and Cd, optionally followed by quarter-chord Cm."""
     geometry = cst_layer(cst_vector)
     surface_query, normals, ds = cst_layer.surface_segments(cst_vector)
     anchor_index = torch.as_tensor(np.linspace(0, len(surface_query) - 1,
@@ -128,9 +151,11 @@ def evaluate_envelope(
         ctau = denormalize_field(
             prediction["surface_query_wallshearstress"], "surface_ctau", normalization
         )
-        coefficients.append(
-            integrate_surface_coefficients(cp, ctau, normals, ds, raw_condition)
-        )
+        force_coefficients = integrate_surface_coefficients(cp, ctau, normals, ds, raw_condition)
+        if include_moment:
+            moment = integrate_pitching_moment(cp, ctau, normals, ds, surface_query)
+            force_coefficients = torch.cat([force_coefficients, moment[None]])
+        coefficients.append(force_coefficients)
     return torch.stack(coefficients)
 
 
@@ -146,6 +171,7 @@ def optimize_cst(
     learning_rate: float = 2e-3,
     robustness_weight: float = 0.25,
 ) -> tuple[torch.Tensor, list[float]]:
+    """Legacy fixed-angle L/D comparison, separate from the default target-lift mission."""
     device = initial_cst.device
     cst_layer = cst_layer.to(device)
     rng = np.random.default_rng(seed)
@@ -161,104 +187,187 @@ def optimize_cst(
             not torch.isfinite(lower_bound).all() or not torch.isfinite(upper_bound).all() or
             torch.any(lower_bound > upper_bound) or torch.any(design < lower_bound) or torch.any(design > upper_bound)):
         raise ValueError("Initial CST design and finite bounds must match the training parameter range")
-    history: list[float] = []
-
+    if steps < 0 or learning_rate <= 0 or not np.isfinite([learning_rate, robustness_weight]).all():
+        raise ValueError("Invalid fixed-condition optimization settings")
+    if len(raw_conditions) == 0 or robustness_weight < 0:
+        raise ValueError("At least one condition and a nonnegative robustness weight are required")
+    check_geometry(design.detach().cpu().numpy(), bounds=bounds)
     model.eval()
     for parameter in model.parameters():
         parameter.requires_grad_(False)
 
-    for _ in range(steps):
-        cl_cd = evaluate_envelope(
+    def score():
+        coefficients = evaluate_envelope(
             model, cst_layer, design, raw_conditions, normalization, volume_anchors, volume_query, sampling
         )
-        cl, cd = cl_cd[:, 0], cl_cd[:, 1]
-        safe_cd = torch.clamp(cd, min=0.003)
-        ratio = cl / safe_cd
-        robust_objective = ratio.mean() - robustness_weight * ratio.std(unbiased=False)
+        if not torch.isfinite(coefficients).all() or torch.any(coefficients[:, 1] <= 0):
+            raise InfeasibleDesign("Invalid coefficients in fixed-condition comparison")
+        ratio = coefficients[:, 0] / coefficients[:, 1]
+        return ratio.mean() - robustness_weight * ratio.std(unbiased=False)
 
-        contour = cst_layer(design)
-        # Smooth penalties prevent geometric collapse; production optimization
-        # should add explicit thickness-at-x, leading-edge radius, and curvature
-        # constraints appropriate to the application.
-        surface_upper = contour[: cst_layer.n_points_per_side, 1].flip(0)
-        surface_lower = contour[cst_layer.n_points_per_side - 1 :, 1]
-        thickness = surface_upper - surface_lower
-        thickness_penalty = torch.relu(0.004 - thickness[1:-1]).square().mean()
-        drag_penalty = torch.relu(0.003 - cd).square().mean() * 1e4
-        loss = -robust_objective + 1e3 * thickness_penalty + drag_penalty
-
+    best = float(score().detach())
+    best_design = design.detach().clone()
+    history: list[float] = []
+    for _ in range(steps):
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        (-score()).backward()
         optimizer.step()
         with torch.no_grad():
             design.clamp_(lower_bound, upper_bound)
-            design[-1] = 0.0  # sharp TE topology used by the CFD campaign
-        history.append(float(robust_objective.detach().cpu()))
+            design[-1] = 0.
+            try:
+                check_geometry(design.detach().cpu().numpy(), bounds=bounds)
+                candidate = float(score())
+            except InfeasibleDesign:
+                candidate = -math.inf
+            if candidate > best:
+                best, best_design = candidate, design.detach().clone()
+            else:
+                design.copy_(best_design)
+            history.append(best)
+    with torch.no_grad():
+        design.copy_(best_design)
+        if history:
+            history[-1] = float(score())
+        else:
+            history.append(float(score()))
+    return best_design, history
 
-    return design.detach(), history
 
-
-def main(
-    checkpoint: str,
-    dataset_dir: str = "work/dataset",
-    initial_sample: str | None = None,
-) -> None:
-    # Trusted local training checkpoint, including its train-only moments and
-    # exact architecture. Legacy state-dict files do not encode a flow convention.
-    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+def field_predictor(state: dict, layer: DifferentiableCSTAirfoil, device: torch.device):
     sampling = checkpoint_sampling(state)
-    verified_normalization, data_info = validate_dataset(dataset_dir)
-    if data_info != state["data_info"] or verified_normalization != state["normalization"]:
-        raise ValueError("Optimization dataset does not match the checkpoint's data and train-only moments")
-    normalization = state["normalization"]
-    index = pd.read_csv(Path(dataset_dir) / "index.csv")
-    reference_path = Path(index.loc[index["split"] == "train", "result_path"].iloc[0])
-    if not reference_path.is_absolute():
-        reference_path = Path(dataset_dir) / reference_path
-    with np.load(reference_path, allow_pickle=False) as reference:
-        vector = torch.from_numpy(reference["cst_vector"])
-        contour = torch.from_numpy(reference["geometry_xy"])
-    if vector.shape != (18,) or len(contour) % 2 != 1:
-        raise ValueError("Optimization requires the stored eight-weight-per-side canonical CST geometry")
-    cst_layer = DifferentiableCSTAirfoil(n_points_per_side=(len(contour) + 1) // 2)
-    if not torch.allclose(cst_layer(vector), contour, atol=1e-6, rtol=0):
-        raise ValueError("Stored geometry does not match the differentiable CST basis; do not optimize a different shape representation")
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = AnchoredBranchedUPT(**state["model_config"]).to(device)
     model.load_state_dict(state["model"])
+    model.eval().requires_grad_(False)
+    rng = np.random.default_rng(state["signature"]["training"]["seed"])
+    anchors = fixed_volume_anchors(device, sampling["volume_anchors"], sampling["volume_box"], rng)
+    queries = fixed_volume_anchors(device, sampling["volume_queries"], sampling["volume_box"], rng)
 
+    def predict(design: torch.Tensor, raw_conditions: torch.Tensor) -> torch.Tensor:
+        return evaluate_envelope(model, layer, design, raw_conditions, state["normalization"],
+                                 anchors, queries, sampling, include_moment=True)
+
+    return predict
+
+
+def load_predictors(checkpoints: list[str], dataset_dir: str | Path, device: torch.device):
+    """Load trusted checkpoints for one method, verify their common dataset before device allocation."""
+    if not checkpoints:
+        raise ValueError("Supply at least one trained checkpoint")
+    root = Path(dataset_dir)
+    normalization, info = validate_dataset(root)
+    states, seeds, methods = [], set(), set()
+    common_settings = None
+    for path in checkpoints:
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        if info != state["data_info"] or normalization != state["normalization"]:
+            raise ValueError("Optimization dataset does not match the checkpoint's data and train-only moments")
+        if state["flow_convention"] != FLOW_CONVENTION or state["fidelity"] != info["fidelity"]:
+            raise ValueError("Checkpoint flow convention or solver fidelity mismatch")
+        kind = state.get("kind", "ab_upt")
+        expected_version = CHECKPOINT_FORMAT_VERSION if kind == "ab_upt" else 1
+        signature = state["signature"]
+        seed = signature["training"].get("seed")
+        if (state.get("format_version") != expected_version or not state.get("training_source_sha256")
+                or state.get("training_configuration_sha256") != signature_digest(signature)
+                or signature["model"] != state["model_config"] or type(seed) is not int or seed < 0):
+            raise ValueError("Invalid checkpoint version or training identity")
+        if kind == "ab_upt":
+            checkpoint_sampling(state)
+        elif kind != "coefficient_mlp":
+            raise ValueError("Unsupported surrogate model")
+        settings = {**signature, "training": {k: v for k, v in signature["training"].items() if k != "seed"}}
+        if (common_settings is not None and (settings != common_settings or
+                state["training_source_sha256"] != states[0]["training_source_sha256"])):
+            raise ValueError("Ensemble implementation and training settings must match except for seed")
+        common_settings = settings
+        seeds.add(seed)
+        methods.add(kind)
+        states.append(state)
+    if len(seeds) != len(states) or len(methods) != 1:
+        raise ValueError("An ensemble requires distinct training seeds and a single model family")
+    frame = read_index(root / "index.csv")
+    training = frame.loc[frame.split == "train"].drop_duplicates("airfoil_id")
+    vectors = []
+    layer = None
+    for path in training.result_path:
+        with np.load(root / path, allow_pickle=False) as sample:
+            vector = torch.as_tensor(sample["cst_vector"], dtype=torch.float32)
+            contour = torch.as_tensor(sample["geometry_xy"], dtype=torch.float32)
+        if vector.shape != (18,) or len(contour) % 2 != 1:
+            raise ValueError("Optimization requires the stored eight-weight-per-side canonical CST geometry")
+        if layer is None:
+            layer = DifferentiableCSTAirfoil(n_points_per_side=(len(contour) + 1) // 2)
+        if (len(contour) != 2 * layer.n_points_per_side - 1
+                or not torch.allclose(layer(vector), contour, atol=1e-6, rtol=0)):
+            raise ValueError("Stored geometry does not match the differentiable CST basis")
+        vectors.append(vector.numpy())
+    if layer is None:
+        raise ValueError("No training geometries")
+    support = ShapeSupport(vectors, training.geometry_group.tolist(), normalization["cst_vector"])
+    layer.to(device)
+    predictors = [coefficient_predictor(state, device) if state.get("kind") == "coefficient_mlp"
+                  else field_predictor(state, layer, device) for state in states]
+
+    def predict(design, conditions):
+        return torch.stack([member(design, conditions) for member in predictors])
+
+    return predict, support, normalization["cst_vector"], {
+        "kind": methods.pop(), "seeds": sorted(seeds), "dataset_fingerprint": info["fingerprint"],
+        "checkpoints": [{"path": str(path), "sha256": sha256_file(Path(path)),
+                         "seed": state["signature"]["training"]["seed"],
+                         "configuration_sha256": state["training_configuration_sha256"]}
+                        for path, state in zip(checkpoints, states, strict=True)]}
+
+
+def main(checkpoint: str, dataset_dir: str | Path | None = None,
+         initial_sample: str | None = None, *, members: list[str] | None = None,
+         mission_config: str = "config/mission.uav.yaml", output: str | None = None,
+         steps: int = 40, learning_rate: float = .002, objective: str | None = None,
+         device: str | None = None) -> dict:
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if dataset_dir is None:
+        dataset_dir = load_training_config("config/training.uav.yaml")["dataset_dir"]
+    predict, support, bounds, provenance = load_predictors([checkpoint, *(members or [])], dataset_dir, device)
+    schema = json.loads((Path(dataset_dir) / "schema.json").read_text())
+    settings = yaml.safe_load(Path(mission_config).read_text())
+    if objective is not None:
+        settings["objective"] = objective
+    mission = Mission.from_config(settings, schema["sampling"], schema["geometry"])
     if initial_sample is None:
-        initial = torch.as_tensor(normalization["cst_vector"]["mean"], device=device)
+        start = bounds["mean"]
     else:
         with np.load(initial_sample, allow_pickle=False) as sample:
-            initial = torch.from_numpy(sample["cst_vector"]).to(device)
-
-    # Use observed training conditions to avoid silently extrapolating the
-    # previous broad high-Mach example beyond this UAV campaign.
-    conditions_frame = index[index["split"] == "train"]
-    columns = ["reynolds", "mach", "alpha_deg", "turbulence_intensity"]
-    conditions_frame = conditions_frame[columns].drop_duplicates()
-    if conditions_frame.empty:
-        raise ValueError("No training conditions available for the optimization envelope")
-    chosen = np.linspace(0, len(conditions_frame) - 1, min(12, len(conditions_frame)), dtype=int)
-    rows = []
-    for condition in conditions_frame.iloc[chosen].to_dict("records"):
-        alpha = np.deg2rad(condition["alpha_deg"])
-        rows.append([np.log10(condition["reynolds"]), condition["mach"],
-                     np.sin(alpha), np.cos(alpha), np.log10(condition["turbulence_intensity"])])
-    conditions = torch.tensor(rows, dtype=torch.float32, device=device)
-    optimized, history = optimize_cst(model, initial, conditions, normalization, sampling,
-                                      state["signature"]["training"]["seed"], cst_layer)
-    print("optimized CST:", optimized.cpu().numpy().tolist())
-    print("final robust objective:", history[-1])
+            start = sample["cst_vector"]
+    initial = torch.as_tensor(start, dtype=torch.float32, device=device)
+    report = optimize_mission(predict, initial, mission, bounds, steps=steps,
+                              learning_rate=learning_rate, support=support)
+    report.update(model=provenance, mission=settings, steps=steps, learning_rate=learning_rate,
+                  device=str(device), sampling=schema["sampling"])
+    if output:
+        target = Path(output)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_atomic(target, report)
+    else:
+        print(json.dumps(report, indent=2, allow_nan=False))
+    return report
 
 
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Optimize a section at fixed lift using trusted local checkpoints")
     parser.add_argument("checkpoint")
-    parser.add_argument("--dataset-dir", default="work/dataset")
+    parser.add_argument("--member", action="append", dest="members", help="Additional seed of this method")
+    parser.add_argument("--dataset-dir", help="Defaults to dataset_dir from config/training.uav.yaml")
     parser.add_argument("--initial-sample")
-    args = parser.parse_args()
-    main(args.checkpoint, args.dataset_dir, args.initial_sample)
+    parser.add_argument("--mission-config", default="config/mission.uav.yaml")
+    parser.add_argument("--objective", choices=("nominal", "robust"))
+    parser.add_argument("--output")
+    parser.add_argument("--steps", type=int, default=40)
+    parser.add_argument("--learning-rate", type=float, default=.002)
+    parser.add_argument("--device", choices=("cpu", "cuda"))
+    try:
+        main(**vars(parser.parse_args()))
+    except InfeasibleDesign as error:
+        parser.exit(2, f"Infeasible design: {error}\n")

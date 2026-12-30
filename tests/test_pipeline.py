@@ -58,6 +58,22 @@ def test_success_passes_one_deadline_and_releases_lock(pipeline):
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)  # released
 
 
+@pytest.mark.parametrize(("campaign", "run"), [
+    ("uav_campaign_c1m_178k", "uav_run_c1m_178k"),
+    ("uav_campaign", "uav_run"),
+    ("experiment", "experiment_run"),
+])
+def test_default_run_root_follows_the_configured_campaign(pipeline, campaign, run):
+    module, args, cfg, _, root, calls = pipeline
+    cfg["project"]["root"] = str(root / campaign)
+    assert module.main(args[:4]) == 0
+    plan = json.loads((root / run / "pipeline_plan.json").read_text())
+    assert plan["provenance"]["campaign_root"] == str(root / campaign)
+    assert calls["campaign"][0]["deadline_epoch"] == plan["deadline_epoch"]
+    assert module.main(args[:4]) == 0
+    assert calls["campaign"][1]["deadline_epoch"] == plan["deadline_epoch"]
+
+
 def test_false_gate_withholds_campaign(pipeline, monkeypatch):
     module, args, _, _, root, calls = pipeline
     monkeypatch.setattr(module, "run_validation", lambda *_a, stopped: {"pilot_accepted": False})
@@ -65,6 +81,15 @@ def test_false_gate_withholds_campaign(pipeline, monkeypatch):
         module.main(args)
     assert calls["campaign"] == []
     assert _status(root)["stage"] == "needs_attention"
+
+
+def test_validation_defaults_to_configured_gate_and_rejects_a_different_root(pipeline):
+    module, args, _, _, root, calls = pipeline
+    assert module.main(args[:-2]) == 0
+    assert calls["validation"][0][1] == str(root / "validation")
+    with pytest.raises(RuntimeError, match="inputs changed"):
+        module.main([*args[:-1], str(root / "another-validation")])
+    assert len(calls["campaign"]) == 1
 
 
 def test_validation_error_withholds_campaign(pipeline, monkeypatch):
@@ -103,7 +128,7 @@ def test_stop_or_deadline_during_validation_withholds_campaign(pipeline, monkeyp
 
 
 def test_resume_provenance_change_rejected_before_any_stage(pipeline, monkeypatch):
-    module, args, _, config, _, calls = pipeline
+    module, args, _, config, _, _ = pipeline
     assert module.main(args) == 0
     config.write_text("numerical_settings: 2\n")
     monkeypatch.setattr(module, "run_validation", lambda *_a, **_k: pytest.fail("must not run changed inputs"))
@@ -150,3 +175,25 @@ def test_nonfinite_saved_deadline_is_rejected_on_resume(pipeline, monkeypatch):
     monkeypatch.setattr(module, "run_validation", lambda *_a, **_k: pytest.fail("invalid saved budget ran"))
     with pytest.raises(ValueError, match="must be finite"):
         module.main(args)
+
+
+def test_shortened_deadline_survives_omitted_or_later_flag(pipeline, monkeypatch):
+    module, args, _, _, root, calls = pipeline
+    now = [1_000_000_000.]
+    monkeypatch.setattr(module.time, "time", lambda: now[0])
+    assert module.main(args) == 0
+    assert module.main(args + ["--deadline-utc", "2001-09-09T02:00:00Z"]) == 0
+    plan = json.loads((root / "run/pipeline_plan.json").read_text())
+    assert plan["deadline_epoch"] == 1_000_000_800.
+    now[0] += 801
+    assert module.main(args) == 2
+    assert module.main(args + ["--deadline-utc", "2001-09-10T02:00:00Z"]) == 2
+    assert len(calls["validation"]) == len(calls["campaign"]) == 2
+    assert json.loads((root / "run/pipeline_plan.json").read_text()) == plan
+
+
+def test_bad_deadline_never_creates_a_plan(pipeline):
+    module, args, _, _, root, _ = pipeline
+    with pytest.raises(ValueError, match="time zone"):
+        module.main(args + ["--deadline-utc", "2001-09-09T02:00:00"])
+    assert not (root / "run/pipeline_plan.json").exists()

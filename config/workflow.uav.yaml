@@ -1,9 +1,12 @@
 project:
-  root: work/uav_campaign_c1m
+  root: work/uav_campaign_c1m_178k_w20_v3
   random_seed: 20261001
   openfoam_version: OpenCFD OpenFOAM v2512
 airfoils:
   input_dir: data/uav_airfoils
+  import_manifest_sha256: ebc2f129df6da6abf3b18f76a6155659338796799e69fd3fa06d250689d8febd
+  expected_pinned_sources: 96
+  expected_geometries: 120
   include_glob: '**/*.dat'
   naca_codes: []
   cst_weights_per_side: 8
@@ -58,18 +61,18 @@ mesh:
   domain_upstream_chords: 25.0
   domain_downstream_chords: 40.0
   domain_normal_chords: 25.0
-  surface_cells_upper_le: 80
-  surface_cells_upper_te: 100
-  surface_cells_lower_le: 80
-  surface_cells_lower_te: 100
-  wake_cells: 200
-  upstream_cells: 140
-  radial_cells: 100
+  # Match the aft block to the wake while resolving the upper-surface transition region.
+  surface_cells_upper_le: 168
+  surface_cells_upper_te: 180
+  surface_cells_lower_le: 168
+  surface_cells_lower_te: 180
+  wake_cells: 288
+  radial_cells: 140
   # Wall-normal grading follows first-cell height, domain size and radial_cells;
   # see each mesh_parameters.json.
   leading_surface_grading: 0.015
   leading_farfield_grading: 20
-  trailing_grading: 5
+  trailing_grading: 2.56
   wake_grading: 20
   target_y_plus: 0.5
   first_cell_safety_factor: 0.8
@@ -112,7 +115,8 @@ solver:
   parallel:
     processes_per_case: 4
     method: scotch
-  case_timeout_seconds: 3600
+  # No per-case wall clock. The campaign deadline and iteration limit still apply.
+  case_timeout_seconds: null
   purge_write: 2
 postprocess:
   volume_fields:
@@ -136,42 +140,30 @@ postprocess:
   near_surface_fraction: 0.45
   random_fraction: 0.35
   wake_fraction: 0.2
-ab_upt:
-  geometry_points: 481
-  geometry_supernodes: 64
-  surface_anchors: 128
-  surface_queries: -1
-  volume_anchors: 512
-  volume_queries: 2048
-  condition_features:
-  - log10_reynolds
-  - mach
-  - sin_alpha
-  - cos_alpha
-  - log10_turbulence_intensity
-  target_surface:
-  - cp
-  - ctau_x
-  - ctau_z
-  target_volume:
-  - cp
-  - u_over_uinf
-  - w_over_uinf
-  - omega_y_c_over_uinf
 campaign:
   maximum_wall_hours: 168
   jobs: 3
   minimum_free_disk_gb: 35
   stop_after_consecutive_failures: 6
   maximum_fail_fraction: 0.3
-  minimum_samples_for_training: 100
-  minimum_geometries_per_split: 3
+  minimum_samples_for_training: 400
+  minimum_geometries_per_split: 6
+  minimum_train_bin_fraction: 0.9
+  minimum_conditions_per_geometry: 4
+  minimum_supported_groups:
+    train: 48
+    validation: 8
+    test: 6
   retain_raw_case_ids: []
-  validation_gate: work/uav_validation_c1m/validation_gate.json
+  validation_gate: work/uav_validation_c1m_178k_w20_v3/validation_gate.json
   training_reserve_hours: 36
 
-# Longer validation caps allow the independently refined grid to settle.
+# Validation has separate, finite time limits.
 # All coefficient, residual, integration and y+ acceptance limits are unchanged.
 validation:
+  # The coarse study reduces surface and wake counts while preserving the normal layers.
+  coarse_min_radial_cells: 140
   case_timeout_seconds: 7200
+  # The 1.4x refinement has 1.96x as many cells as the standard grid.
+  refined_case_timeout_seconds: 14400
   max_iterations: 48000

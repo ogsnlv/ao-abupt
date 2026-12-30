@@ -40,7 +40,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     path = Path(path).expanduser().resolve()
     cfg = read_config(path)
 
-    required = ("project", "airfoils", "sampling", "mesh", "solver", "postprocess", "ab_upt")
+    required = ("project", "airfoils", "sampling", "mesh", "solver", "postprocess")
     missing = [key for key in required if key not in cfg]
     if missing:
         raise ConfigError(f"Missing top-level configuration sections: {missing}")
@@ -86,7 +86,39 @@ def ensure_project_dirs(cfg: dict[str, Any]) -> dict[str, Path]:
     return paths
 
 
+def solver_case_timeout(solver: dict[str, Any]) -> float | None:
+    """An absent or null case timeout leaves the solver without a per-case clock."""
+    value = solver.get("case_timeout_seconds")
+    if value is None:
+        return None
+    message = "solver.case_timeout_seconds must be null or a finite positive number"
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ConfigError(message) from error
+    if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ConfigError(message)
+    return seconds
+
+
 def _validate(cfg: dict[str, Any]) -> None:
+    if "ab_upt" in cfg:
+        raise ConfigError("Remove workflow.ab_upt and configure model sampling in the training YAML")
+    if "upstream_cells" in cfg["mesh"]:
+        raise ConfigError("mesh.upstream_cells is unused. Set the leading-edge surface counts instead.")
+    for key in ("expected_pinned_sources", "expected_geometries"):
+        value = cfg["airfoils"].get(key)
+        if value is not None and (type(value) is not int or value < 1):
+            raise ConfigError(f"airfoils.{key} must be a positive integer")
+    campaign = cfg.get("campaign", {})
+    if not 0 <= float(campaign.get("minimum_train_bin_fraction", 0)) <= 1:
+        raise ConfigError("campaign.minimum_train_bin_fraction must be between 0 and 1")
+    groups = campaign.get("minimum_supported_groups") or {}
+    if not isinstance(groups, dict) or set(groups) - {"train", "validation", "test"}:
+        raise ConfigError("campaign.minimum_supported_groups must map dataset splits to counts")
+    for count in [campaign.get("minimum_conditions_per_geometry", 1), *groups.values()]:
+        if type(count) is not int or count < 1:
+            raise ConfigError("Campaign condition and group minima must be positive integers")
     sampling = cfg["sampling"]
     for key in ("reynolds", "mach", "alpha_deg", "turbulence_intensity"):
         bounds = sampling.get(key)
@@ -127,6 +159,7 @@ def _validate(cfg: dict[str, Any]) -> None:
     if int(cfg["airfoils"]["cst_weights_per_side"]) < 3:
         raise ConfigError("Use at least 3 CST weights per side")
 
+    solver_case_timeout(cfg["solver"])
     if cfg["solver"]["family"] != "incompressible_steady_rans":
         raise ConfigError(
             "The only supported solver family is incompressible_steady_rans. "

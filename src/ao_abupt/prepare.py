@@ -33,13 +33,28 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
     import_manifest_path = input_dir / "import_manifest.json"
     imported: dict[str, dict[str, Any]] = {}
     imported_source: dict[str, Any] = {}
-    if import_manifest_path.exists():
+    pinned = import_manifest_path.exists()
+    manifest_hash = airfoil_cfg.get("import_manifest_sha256")
+    expected_sources = airfoil_cfg.get("expected_pinned_sources")
+    if not pinned and (manifest_hash or expected_sources):
+        raise FileNotFoundError(f"Required pinned import manifest is missing: {import_manifest_path}")
+    if pinned:
+        if manifest_hash and sha256_file(import_manifest_path) != manifest_hash:
+            raise ValueError(f"Pinned import manifest hash differs: {import_manifest_path}")
         import_manifest = json.loads(import_manifest_path.read_text(encoding="utf-8"))
         imported = {row["source_file"]: row for row in import_manifest["selected"]}
         imported_source = import_manifest["source"]
+        if not imported or len(imported) != len(import_manifest["selected"]):
+            raise ValueError("Pinned import must contain unique, nonempty source files")
+        if expected_sources is not None and len(imported) != expected_sources:
+            raise ValueError(f"Expected {expected_sources} pinned sources, found {len(imported)}")
     coordinate_paths = sorted(input_dir.glob(airfoil_cfg["include_glob"]))
-    if imported:
-        found = {path.relative_to(input_dir).as_posix() for path in coordinate_paths}
+    found = {path.relative_to(input_dir).as_posix() for path in coordinate_paths}
+    families = airfoil_cfg.get("family_groups", {})
+    if not isinstance(families, dict) or set(families) - found or any(
+            not isinstance(label, str) or not label.strip() for label in families.values()):
+        raise ValueError("airfoils.family_groups must map known coordinate files to nonempty labels")
+    if pinned:
         missing = sorted(set(imported) - found)
         if missing:
             raise FileNotFoundError(f"Pinned import files are missing or excluded by include_glob: {missing}")
@@ -48,16 +63,26 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
             source_sha = sha256_file(path)
             relative_path = path.relative_to(input_dir).as_posix()
             provenance: dict[str, Any] = {"kind": "coordinate_file", "sha256": source_sha}
-            if imported:
+            if pinned:
                 if relative_path not in imported:
                     raise ValueError("File is not in the pinned import manifest")
                 if source_sha != imported[relative_path]["source_sha256"]:
                     raise ValueError("Source hash differs from the pinned import manifest")
                 provenance.update({"database": imported_source, "source_file": relative_path})
+            if relative_path in families:
+                provenance["family_group"] = families[relative_path]
             name, sections = read_dat(path)
             candidates.append((name, sections, str(path.resolve()), provenance))
         except (ValueError, OSError, IndexError, KeyError) as exc:
             candidates.append((path.stem, [], f"ERROR:{path.resolve()}:{exc!r}", {}))
+
+    rejections_path = paths["logs"] / "preparation_rejections.json"
+    if pinned:
+        failures = [{"name": name, "source": source, "reason": source.split(":", 2)[-1]}
+                    for name, _, source, _ in candidates if source.startswith("ERROR:")]
+        if failures:
+            rejections_path.write_text(json.dumps(failures, indent=2, sort_keys=True), encoding="utf-8")
+            raise RuntimeError(f"All candidate processing stopped on pinned input error: {failures[0]['reason']}")
 
     for code in airfoil_cfg.get("naca_codes", []):
         name = f"NACA{str(code).zfill(4)}"
@@ -83,6 +108,12 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
         row = airfoil.metadata()
         row["geometry_sha256"] = geometry_digest(airfoil.contour)
         row["provenance"] = provenance
+        if provenance.get("family_group"):
+            row["family_group"] = provenance["family_group"]
+        if provenance.get("source_file"):
+            expected_digest = imported[provenance["source_file"]].get("geometry_sha256")
+            if expected_digest and row["geometry_sha256"] != expected_digest:
+                raise ValueError(f"Prepared geometry differs from pinned import for {airfoil.airfoil_id}")
         if parent_id:
             row["parent_airfoil_id"] = parent_id
         if output_dir.exists() and not overwrite:
@@ -96,8 +127,9 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
                 ):
                     raise ValueError(f"Existing CST representation differs in {output_dir}")
             stored = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if stored.get("parent_airfoil_id") != parent_id:
-                raise ValueError(f"Existing parent provenance differs in {output_dir}")
+            if any(stored.get(key) != row.get(key) for key in (
+                    "airfoil_id", "geometry_sha256", "parent_airfoil_id", "provenance", "family_group")):
+                raise ValueError(f"Existing geometry provenance differs in {output_dir}")
         else:
             if output_dir.exists():
                 shutil.rmtree(output_dir)
@@ -117,11 +149,16 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
         try:
             airfoil = screen_airfoil(name, sections, source, airfoil_cfg)
             if airfoil.airfoil_id in seen_ids:
+                if provenance.get("source_file"):
+                    raise ValueError(f"Duplicate pinned airfoil ID {airfoil.airfoil_id}")
                 continue
             persist(airfoil, provenance)
             parents.append(airfoil)
         except (ValueError, OSError, IndexError, KeyError, np.linalg.LinAlgError) as exc:
             rejected.append({"name": name, "source": source, "reason": repr(exc)})
+            if provenance.get("source_file"):
+                rejections_path.write_text(json.dumps(rejected, indent=2, sort_keys=True), encoding="utf-8")
+                raise RuntimeError(f"Pinned geometry rejected: {source}: {exc}") from exc
 
     augmentation = airfoil_cfg.get("augmentation", {})
     count = int(augmentation.get("count_per_parent", 0))
@@ -171,11 +208,15 @@ def prepare_airfoils(cfg: dict[str, Any], overwrite: bool = False) -> Path:
             rejected.append({"name": parent.name, "source": f"cst_augmentation:{parent.airfoil_id}",
                              "reason": f"Only {generated}/{count} variants passed after {attempts} attempts"})
 
-    (paths["logs"] / "preparation_rejections.json").write_text(
+    rejections_path.write_text(
         json.dumps(rejected, indent=2, sort_keys=True), encoding="utf-8"
     )
     if not accepted:
         raise RuntimeError("All candidate airfoils were rejected; inspect preparation_rejections.json")
+    expected = airfoil_cfg.get("expected_geometries")
+    if expected is not None and len(accepted) != expected:
+        raise RuntimeError(f"Expected {expected} geometries, prepared {len(accepted)}. "
+                           "Inspect preparation_rejections.json before generating cases.")
 
     index_path = paths["manifests"] / "airfoils.csv"
     flat_rows = []

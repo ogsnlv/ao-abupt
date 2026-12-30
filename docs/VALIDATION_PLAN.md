@@ -2,11 +2,10 @@
 
 This document separates the current engineering pilot from the broader
 publication validation roadmap. The proposed hypothesis, baselines and mission
-objective are in [RESEARCH_PLAN.md](RESEARCH_PLAN.md); current measured evidence
-is in [TEST_REPORT.md](TEST_REPORT.md). Neither document claims completed training
-on an accepted CFD campaign or a passed formal pilot gate.
+objective are in [RESEARCH_PLAN.md](RESEARCH_PLAN.md). See
+[TEST_REPORT.md](TEST_REPORT.md) for measured results and the current decision.
 
-The executable gate in [validation.py](../src/aerofoam_upt/validation.py) has eight
+The executable gate in [validation.py](../src/ao_abupt/validation.py) has eight
 prescribed cases: E387 coarse/medium/fine meshes, an enlarged domain, a second
 Reynolds number, a Tu sensitivity case, and NACA 0012 at zero and positive
 incidence. Every case requires passing QC and extraction. Required absolute
@@ -20,15 +19,76 @@ for matching `cfd_source_sha256`, active merged configuration and reference-data
 hashes; it does not validate the full envelope. Training implementation identity
 is separate, and archival source snapshots do not control CFD admission.
 
-The current [workflow](../config/workflow.uav.yaml) uses reference chord `1 m`
-and Re `150000–1500000`, with fresh `*_c1m` roots. Validation first-cell sizing
-follows its maximum Re; experimental reference chord `0.3048 m`, benchmark
-states and acceptance limits remain unchanged. Fresh mesh screening, formal
-validation and prospective qualification matched to this envelope are required;
-the historical results below do not qualify it.
+The current [workflow](../config/workflow.uav.yaml) uses a 1 m reference chord,
+Re 150,000–1,500,000 and fresh `*_c1m_178k_w20_v3` roots. First-cell sizing uses that
+maximum Re. The experimental chord remains 0.3048 m. The 84,000-cell study
+failed NACA 0012 at +4°. The 148,400-cell study exhausted the fine-grid
+clock. Continuing from saved fields in a separate diagnostic also showed
+excessive medium-to-fine lift and moment differences. Increasing
+the surface and wake counts by 20% resolved the E387 comparison. The
+178,080-cell grid with wake grading 10 then failed NACA 0012 at +4°.
+The current study changes the wake grading to 20, preserving all surface
+coordinates and the standard cell count. All eight cases must run from
+uniform fields. The first attempt at grading 20 was stopped to correct
+surface side labels and traversal. The replacement study
+used the same inputs and criteria. It [passed all required comparisons](results/pilot-v2.csv).
+That decision applies to the v2 configuration. The change to production
+timeouts requires a fresh v3 validation run.
+
+The grid series uses 124,880, 178,080 and 348,880 cells. The coarse
+mesh uses 70% of the surface and wake counts. The optional
+`validation.coarse_min_radial_cells` keeps the 140 layers of the medium grid
+instead of scaling to 98. Only this coarse case uses the floor. Omitting it
+restores the original count scaling. The plan, gate and case metadata record
+the nonuniform refinement. The required medium-to-fine comparison still
+refines all counts by 1.4. A single refinement ratio cannot describe the
+three grids. Do not use them for Richardson extrapolation.
+
+All flow cases retain the 48,000-iteration limit. The validation cap is
+7,200 seconds. The 1.4× grids get 14,400 seconds because the cell count
+almost doubles. The optional `validation.refined_case_timeout_seconds` defaults
+to the ordinary validation cap. Both values are part of the study identity.
+An enlarged domain alone does not change the time cap. Production uses
+`solver.case_timeout_seconds: null`, so only the shared CFD deadline
+limits the wall time of a production solve.
+
+[Independent verification](EXPERIMENTS.md) provides a separate protocol for
+fixed-Reynolds-number sweeps and finalist checks. Its labels stay outside training.
+
+### Prospective checks for the current grid
+
+The frozen v2 protocol specified [24 additional cases](results/timing-v2.csv)
+on seven meshes. These cold starts followed a verified pass of the eight-case
+v2 study. The protocol used the former production cap of 3,600 seconds,
+four MPI ranks per case and at most three simultaneous solves.
+
+The protocol introduction listed the earlier grading of 10. The workflow,
+formal plan and all seven prepared grids used grading 20. The results reader
+checked both wake blocks, the native mesh files and the grid used by each case.
+
+- Each of five training geometry groups contributes three mission conditions.
+  NeuralFoil proposes incidence before CFD. An unreachable lift target instead
+  produces a boundary probe, which cannot demonstrate target-lift feasibility.
+- Three NACA 0012 controls and one E387 control use the 1 m reference chord.
+  All 15 mission proposals and all four controls must pass QC and extraction
+  for the limited numerical feasibility check.
+- Five further probes exercise extremes of the envelope. Report each result
+  separately. Report achieved lift and its error separately from convergence.
+
+The probes stay outside model fitting. Their outcome informs scientific review
+of the campaign scope. The integrated driver checks the eight-case gate only.
+
+The [completed study](results/timing-v2.csv)
+accepted **0 of 19 required cases** and **0 of five additional probes**.
+All 24 hit the time limit on this workstation. The
+[solver diagnostics](results/README.md#timing-study)
+show how far each run got. The tested schedule cannot support a production
+launch. The lift errors remain unknown.
+
+### Historical matched-domain candidate
 
 The historical refined candidate in
-[work/uav_candidate_154k_domain_pair/workflow.yaml](../work/uav_candidate_154k_domain_pair/workflow.yaml)
+`work/uav_candidate_154k_domain_pair/workflow.yaml`
 explicitly adds a ninth study with `validation.domain_surface_le_cells: 140`.
 Its main mesh has LE100/TE200/wake250/radial140 (154000 cells). Enlarging that
 domain with the same LE100 topology failed the unchanged face-weight check.

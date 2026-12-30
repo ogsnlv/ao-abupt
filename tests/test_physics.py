@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from aerofoam_upt.physics import (
+from ao_abupt.physics import (
     first_cell_height_for_y_plus,
     state_from_re_ma,
     transition_re_thetat_from_tu,

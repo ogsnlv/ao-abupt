@@ -6,12 +6,31 @@ from itertools import product
 import pandas as pd
 import pytest
 
-from aerofoam_upt.campaign import campaign_coverage, coverage_binning
+from ao_abupt.campaign import campaign_coverage, coverage_binning
+from ao_abupt.dataset import training_support
 
 
 def configuration():
     return {"sampling": {"reynolds": [200000., 1000000.], "alpha_deg": [-4., 10.],
                          "turbulence_intensity": [.001, .005]}}
+
+
+def test_training_gate_counts_distinct_conditions_per_shape_and_all_joint_bins():
+    options = {"minimum_conditions_per_geometry": 4, "minimum_supported_groups": {"train": 1},
+               "minimum_train_bin_fraction": .9}
+    bins = coverage_binning(configuration())
+    frame = pd.DataFrame([
+        {"airfoil_id": str(i), "geometry_group": "related", "split": "train",
+         "reynolds": re, "mach": .03, "alpha_deg": alpha, "turbulence_intensity": tu}
+        for i, (re, alpha, tu) in enumerate(product(
+            (220000., 350000., 520000., 850000.), (-3., -1., 1., 3., 5., 7., 9.), (.0012, .0022, .0042)))
+    ])
+    report = training_support(pd.concat([frame] * 4), bins, options)
+    assert not report["passed"] and report["train_occupied_bins"] == 84
+    assert report["supported_groups"]["train"] == 0
+    frame["airfoil_id"] = "one-shape"
+    assert not training_support(frame.iloc[:74], bins, options)["passed"]
+    assert training_support(frame, bins, options)["passed"]
 
 
 def test_entire_low_re_high_alpha_hole_is_visible_despite_unchanged_ranges():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import subprocess
@@ -13,9 +14,8 @@ from typing import Any
 
 import pandas as pd
 
+from .config import solver_case_timeout
 from .qc import evaluate_case, write_qc_report
-
-DEFAULT_CASE_TIMEOUT_SECONDS = 7200
 
 
 def _pid_start(pid: int) -> str | None:
@@ -133,15 +133,41 @@ def _archive_run_outputs(case_dir: Path) -> None:
             path.rename(archive / path.name)
 
 
+def _wait_for_case(
+    process: subprocess.Popen, timeout: float | None, deadline: float
+) -> tuple[int, str | None]:
+    """Apply an optional case clock and the remaining shared CFD budget independently."""
+    reason = "case_time_limit"
+    if deadline != math.inf:
+        remaining = max(0.0, deadline - time.time())
+        if timeout is None or remaining <= timeout:
+            timeout = remaining
+            reason = "cfd_wall_time_budget"
+    try:
+        return process.wait(timeout=timeout), None
+    except subprocess.TimeoutExpired:
+        terminate_session(process.pid)
+        process.wait()
+        return 124, reason
+
+
 def _run_one(
-    case_dir_str: str, cfg: dict[str, Any], force: bool, stream: bool = False
+    case_dir_str: str, cfg: dict[str, Any], force: bool, stream: bool = False,
+    *, deadline: float = math.inf,
 ) -> dict[str, Any]:
+    timeout = solver_case_timeout(cfg["solver"])
+    if math.isnan(deadline):
+        raise ValueError("Invalid CFD deadline")
     case_dir = Path(case_dir_str)
     qc_path = case_dir / "qc.json"
     if qc_path.exists() and not force:
         previous = json.loads(qc_path.read_text(encoding="utf-8"))
         if previous.get("passed") is True:
             return {"case_dir": case_dir_str, "returncode": 0, "qc": previous, "skipped": True}
+
+    if time.time() >= deadline:
+        return {"case_dir": case_dir_str, "returncode": 124, "skipped": True,
+                "qc": {"passed": False, "reasons": ["cfd_wall_time_budget"]}}
 
     lock_path = case_dir / ".running"
     if lock_path.exists() and not case_lock_live(lock_path):
@@ -159,7 +185,6 @@ def _run_one(
         }
 
     started = time.monotonic()
-    timeout = float(cfg["solver"].get("case_timeout_seconds", DEFAULT_CASE_TIMEOUT_SECONDS))
     process = None
     try:
         # Passed cases returned above; stale logs would make RunFunctions skip every step.
@@ -188,12 +213,7 @@ def _run_one(
                 ]
                 for thread in threads:
                     thread.start()
-                try:
-                    returncode = process.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    terminate_session(process.pid)
-                    process.wait()
-                    returncode = 124
+                returncode, timeout_reason = _wait_for_case(process, timeout, deadline)
                 for thread in threads:
                     thread.join()
         else:
@@ -201,17 +221,12 @@ def _run_one(
                 process = subprocess.Popen(["./Allrun"], cwd=case_dir, stdout=stdout_log,
                                            stderr=stderr_log, start_new_session=True)
                 _write_case_lock(lock_path, process)
-                try:
-                    returncode = process.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    terminate_session(process.pid)
-                    process.wait()
-                    returncode = 124
+                returncode, timeout_reason = _wait_for_case(process, timeout, deadline)
         report = evaluate_case(case_dir, cfg)
         report["workflow_returncode"] = returncode
         report["elapsed_seconds"] = time.monotonic() - started
-        if returncode == 124:
-            report["reasons"].append("case_time_limit")
+        if timeout_reason:
+            report["reasons"].append(timeout_reason)
         if returncode != 0:
             report["reasons"].append("workflow_nonzero_exit")
             report["passed"] = False

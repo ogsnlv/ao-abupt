@@ -12,12 +12,12 @@ import subprocess
 import sys
 import time
 import zipfile
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from copy import deepcopy
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import product
 from pathlib import Path
-from typing import Callable
+from queue import Empty, SimpleQueue
 
 import numpy as np
 import pandas as pd
@@ -25,37 +25,34 @@ import yaml
 
 from .case import render_case
 from .config import config_sha256, ensure_project_dirs, load_config, read_config
-from .dataset import pack_dataset
+from .dataset import (
+    CONDITION_COLUMNS,
+    IDENTITY_COLUMNS,
+    coverage_binning,
+    pack_dataset,
+    training_support,
+    verify_file,
+)
 from .doe import generate_manifest
 from .extract import extract_case
 from .mesh import build_meshes
 from .physics import FLOW_CONVENTION, solver_family_metadata
 from .prepare import prepare_airfoils
-from .runner import (DEFAULT_CASE_TIMEOUT_SECONDS, _owned_sessions, _run_one, case_lock_live,
-                     record_result, save_manifest, terminate_session)
+from .runner import (
+    _owned_sessions,
+    _run_one,
+    case_lock_live,
+    record_result,
+    save_manifest,
+    terminate_session,
+)
+from .validation import verify_validation_gate
 
 
 def atomic_json(path: Path, data: dict) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
     temporary.replace(path)
-
-
-def coverage_binning(cfg: dict) -> dict:
-    """Predeclare joint condition bins from configured bounds, never outcomes."""
-    axes = {}
-    for name, count, scale, unit in (("reynolds", 4, "log", "dimensionless"),
-                                     ("alpha_deg", 7, "linear", "degrees"),
-                                     ("turbulence_intensity", 3, "log", "fraction")):
-        bounds = np.asarray(cfg["sampling"][name], dtype=float)
-        if (bounds.shape != (2,) or not np.isfinite(bounds).all() or bounds[0] >= bounds[1]
-                or (scale == "log" and bounds[0] <= 0)):
-            raise ValueError(f"Invalid configured coverage bounds: sampling.{name}")
-        edges = np.geomspace(*bounds, count + 1) if scale == "log" else np.linspace(*bounds, count + 1)
-        edges[0], edges[-1] = bounds
-        axes[name] = {"edges": edges.tolist(), "scale": scale, "unit": unit, "bins": count}
-    return {"method": "fixed configured bounds before outcomes", "axes": axes,
-            "bin_order": list(axes), "interval_convention": "[lower, upper), final interval includes upper"}
 
 
 def _coverage_counts(frame: pd.DataFrame) -> dict:
@@ -77,7 +74,7 @@ def _coverage_counts(frame: pd.DataFrame) -> dict:
     }
 
 
-def campaign_coverage(frame: pd.DataFrame, binning: dict, gate: dict) -> dict:
+def campaign_coverage(frame: pd.DataFrame, binning: dict, gate: dict, options: dict | None = None) -> dict:
     """Report accepted-case support without equating it with envelope accuracy."""
     required = {"case_id", "airfoil_id", "geometry_group", "split", "status", "mach", *binning["bin_order"]}
     if not required.issubset(frame.columns) or frame[list(required)].isna().any().any():
@@ -124,6 +121,7 @@ def campaign_coverage(frame: pd.DataFrame, binning: dict, gate: dict) -> dict:
     good = frame[frame.status == "extracted"]
     return {
         "schema_version": 2, "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "training_support": training_support(good, binning, options or {}),
         "planned_counts": frame.groupby("split").size().to_dict(),
         "accepted_counts": good.groupby("split").size().to_dict(),
         "status_counts": frame.status.value_counts().to_dict(),
@@ -180,7 +178,7 @@ def _source_snapshot_hashes() -> dict:
 def _cfd_source_hashes() -> dict:
     """CFD implementation and runtime inputs; merged config/references are separate."""
     project = Path(__file__).resolve().parents[2]
-    files = list((project / "src/aerofoam_upt").rglob("*.py"))
+    files = list((project / "src/ao_abupt").rglob("*.py"))
     files.extend(project / name for name in (
         "scripts/run_validation.py", "scripts/run_campaign.py", "scripts/run_pipeline.py",
         "scripts/environment.sh", "scripts/with_environment.sh", "scripts/install_openfoam.py",
@@ -202,8 +200,8 @@ def _training_source_hashes() -> dict:
              if path.is_file() and (path.suffix in {".py", ".json"}
                                     or path.name in {"LICENSE", "Notice"})]
     files.extend(project / name for name in (
-        "scripts/train_model.py", "src/aerofoam_upt/__init__.py", "src/aerofoam_upt/dataset.py",
-        "src/aerofoam_upt/config.py", "src/aerofoam_upt/physics.py",
+        "scripts/train_model.py", "src/ao_abupt/__init__.py", "src/ao_abupt/dataset.py",
+        "src/ao_abupt/config.py", "src/ao_abupt/physics.py", "src/ao_abupt/geometry_catalog.py",
         "pyproject.toml", "requirements.lock.txt",
     ))
     return {str(path.relative_to(project)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -251,19 +249,17 @@ def _prune_transient_outputs(case: Path) -> None:
 def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
     paths = ensure_project_dirs(cfg)
     case = paths["cases"] / str(row["case_id"])
-    case_cfg = deepcopy(cfg)
-    case_cfg["solver"]["case_timeout_seconds"] = max(1, min(
-        float(cfg["solver"].get("case_timeout_seconds", DEFAULT_CASE_TIMEOUT_SECONDS)), deadline - time.time()
-    ))
     if not case.exists():
         render_case(row, case, paths["meshes"] / str(row["airfoil_id"]), cfg)
     else:
         metadata = json.loads((case / "case.json").read_text())
-        required = {"case_id": str(row["case_id"]), "airfoil_id": str(row["airfoil_id"]),
+        required = {**{key: str(row[key]) for key in IDENTITY_COLUMNS},
                     "flow_convention": FLOW_CONVENTION,
                     "turbulence_model": cfg["solver"]["turbulence_model"],
                     **solver_family_metadata(cfg["solver"]["family"])}
-        if any(metadata.get(key) != value for key, value in required.items()):
+        if (any(metadata.get(key) != value for key, value in required.items())
+                or any(not math.isclose(metadata.get(key, math.nan), row[key], rel_tol=1e-12, abs_tol=1e-14)
+                       for key in CONDITION_COLUMNS)):
             raise RuntimeError(f"Existing case identity/fidelity mismatch: {case}")
         lock = case / ".running"
         if lock.exists():
@@ -271,7 +267,7 @@ def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
                 raise RuntimeError(f"Case remains owned by a live process group: {case}")
             lock.unlink()
     # _run_one reuses a passed run and archives any interrupted or failed attempt.
-    result = _run_one(str(case), case_cfg, force=False)
+    result = _run_one(str(case), cfg, force=False, deadline=deadline)
     if result["qc"].get("passed"):
         target = paths["results"] / f"{row['case_id']}.npz"
         try:
@@ -284,14 +280,50 @@ def _case_job(row: dict, cfg: dict, deadline: float, retain_raw: bool) -> dict:
                 for key in sample.files:
                     if np.issubdtype(sample[key].dtype, np.number) and not np.isfinite(sample[key]).all():
                         raise RuntimeError(f"Serialized field {key} is nonfinite")
-            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            digest = report["result_sha256"]
+            verified = dict(row, **report["reference_coefficients"], result_sha256=digest)
+            verify_file(target, verified, {**solver_family_metadata(cfg["solver"]["family"]),
+                                           "turbulence_model": cfg["solver"]["turbulence_model"]})
             result["extraction"] = report
             result["result_path"] = str(target.resolve())
             result["result_sha256"] = digest
             result["prune_raw"] = not retain_raw
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - retain the raw case on any extraction error
             result["extraction_error"] = repr(error)
     return result
+
+
+def _case_limit_reached(completed: int, failures: int, streak: int, options: dict) -> bool:
+    attempts = completed + failures
+    return (streak >= int(options.get("stop_after_consecutive_failures", 6))
+            or (attempts >= 30 and failures / attempts > float(options.get("maximum_fail_fraction", .3))))
+
+
+def _failure_history(frame: pd.DataFrame, options: dict) -> tuple[int, int, int, bool]:
+    """Replay committed outcomes, including a threshold crossed before successful jobs drained."""
+    terminal = frame.status.isin(["extracted", "failed", "extraction_failed"])
+    if "completion_order" not in frame:
+        # A prepopulated all-success set has an unambiguous failure history.
+        if (terminal & (frame.status != "extracted")).any():
+            raise RuntimeError("Failure history lacks completion order. Review it and use a fresh campaign root.")
+        frame["completion_order"] = pd.Series(pd.NA, index=frame.index, dtype="Int64")
+        frame.loc[terminal, "completion_order"] = np.arange(1, terminal.sum() + 1)
+    else:
+        frame["completion_order"] = frame["completion_order"].astype("Int64")
+    if (not frame.completion_order.notna().equals(terminal)
+            or sorted(frame.completion_order.dropna()) != list(range(1, terminal.sum() + 1))):
+        raise RuntimeError("Campaign completion order disagrees with terminal cases")
+    completed = failures = streak = 0
+    halted = False
+    for outcome in frame.loc[terminal].sort_values("completion_order").status:
+        if outcome == "extracted":
+            completed += 1
+            streak = 0
+        else:
+            failures += 1
+            streak += 1
+        halted |= _case_limit_reached(completed, failures, streak, options)
+    return completed, failures, streak, halted
 
 
 def run_campaign(config_path: str, training_config: str | None = None,
@@ -350,6 +382,7 @@ def run_campaign(config_path: str, training_config: str | None = None,
             raise RuntimeError("CFD source changed since pilot validation; revalidate before launching CFD")
         if gate.get("reference_sha256") != _validation_reference_hashes():
             raise RuntimeError("Validation reference inputs changed; use a new validation root and revalidate")
+        verify_validation_gate(config_path, gate_path, gate)
         training_hash = hashlib.sha256(Path(training_config).read_bytes()).hexdigest() if training_config else None
         training_sources = _training_source_hashes() if training_config else None
         binning = coverage_binning(cfg)
@@ -390,6 +423,12 @@ def run_campaign(config_path: str, training_config: str | None = None,
             deadline = min(deadline, deadline_epoch)
         if not math.isfinite(deadline):
             raise ValueError("Campaign deadline must be finite")
+        if deadline != plan["deadline_epoch"]:
+            plan["deadline_epoch"] = deadline
+            atomic_json(plan_path, plan)
+        if plan.get("stop_reason") == "excessive_case_failures":
+            status["stop_reason"] = plan["stop_reason"]
+            raise RuntimeError("Campaign failed its acceptance-rate gate. Investigate and use a fresh campaign root.")
         reserve_hours = float(options.get("training_reserve_hours", 0)) if training_config else 0.0
         if not 0 <= reserve_hours < float(options.get("maximum_wall_hours", 168)):
             raise ValueError("training_reserve_hours must be nonnegative and less than maximum_wall_hours")
@@ -398,10 +437,22 @@ def run_campaign(config_path: str, training_config: str | None = None,
                cfd_deadline_utc=datetime.fromtimestamp(cfd_deadline, timezone.utc).isoformat())
         prepare_airfoils(cfg)
         manifest_path = generate_manifest(cfg)
-        frame = pd.read_csv(manifest_path, dtype={"case_id": str, "airfoil_id": str})
+        frame = pd.read_csv(manifest_path, dtype={"case_id": str, "airfoil_id": str, "family_group": str},
+                            float_precision="round_trip")
         for column in ("case_dir", "result_path", "result_sha256", "extraction_error", "mesh_error", "qc_reasons"):
             frame[column] = frame[column].astype(object) if column in frame else pd.Series(None, index=frame.index, dtype=object)
-        atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate))
+        atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate, options))
+        completed, failures, consecutive_failures, halted = _failure_history(frame, options)
+
+        def latch_failure_stop():
+            status["stop_reason"] = plan["stop_reason"] = "excessive_case_failures"
+            plan["failure_stop"] = {"completed": completed, "failures": failures,
+                                    "consecutive_failures": consecutive_failures}
+            atomic_json(plan_path, plan)
+
+        if halted:
+            latch_failure_stop()
+            raise RuntimeError("Saved results breached the acceptance-rate gate. Review before a fresh campaign.")
         update("building_meshes", total_cases=len(frame), total_geometries=int(frame.airfoil_id.nunique()))
         for airfoil_id in sorted(frame.airfoil_id.unique()):
             pending = (frame.airfoil_id == airfoil_id) & frame.status.isin(["planned", "case_created", "running", "complete"])
@@ -410,14 +461,16 @@ def run_campaign(config_path: str, training_config: str | None = None,
             if stop_requested() or time.time() >= cfd_deadline:
                 break
             try:
-                build_meshes(cfg, execute=True, airfoil_ids={airfoil_id},
+                build_meshes(cfg, execute=True, airfoil_ids={airfoil_id}, stopped=stop_requested,
                              timeout_seconds=max(1, min(float(cfg["mesh"].get("timeout_seconds", 300)), cfd_deadline - time.time())))
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - record rejected geometries and apply the mesh gate
+                if stop_requested() or time.time() >= cfd_deadline:
+                    break
                 frame.loc[pending, "status"] = "mesh_failed"
                 frame.loc[pending, "mesh_error"] = repr(error)
                 save_manifest(frame, manifest_path)
                 update("building_meshes", last_mesh_failure={"airfoil_id": airfoil_id, "error": repr(error)})
-        atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate))
+        atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate, options))
         mesh_failure_fraction = int((frame.status == "mesh_failed").sum()) / max(len(frame), 1)
         if mesh_failure_fraction > float(options.get("maximum_mesh_fail_fraction", .15)):
             raise RuntimeError(f"Too many geometry meshes rejected: {mesh_failure_fraction:.1%}")
@@ -429,15 +482,13 @@ def run_campaign(config_path: str, training_config: str | None = None,
         jobs = max(1, int(options.get("jobs", 3)))
         in_flight = {}
         exhausted = False
-        completed = int((frame.status == "extracted").sum())
-        failures = int(frame.status.isin(["failed", "extraction_failed"]).sum())
-        consecutive_failures = 0
+        finished = SimpleQueue()
         retained = set(options.get("retain_raw_case_ids", []))
         minimum_disk = float(options.get("minimum_free_disk_gb", 35)) * 1024**3
         update("running_cfd", accepted_cases=completed, failed_cases=failures)
         with ThreadPoolExecutor(max_workers=jobs) as executor:
             while in_flight or not exhausted:
-                while len(in_flight) < jobs and not exhausted and not stop_requested():
+                while len(in_flight) < jobs and not exhausted and not stop_requested() and finished.empty():
                     if time.time() >= cfd_deadline:
                         exhausted = True
                         status["stop_reason"] = "cfd_wall_time_budget"
@@ -456,77 +507,86 @@ def run_campaign(config_path: str, training_config: str | None = None,
                     frame.loc[index, "status"] = "running"
                     save_manifest(frame, manifest_path)
                     retain = bool(cfg["postprocess"].get("store_raw_openfoam_case", False)) or row["case_id"] in retained
-                    in_flight[executor.submit(_case_job, row, cfg, cfd_deadline, retain)] = index
+                    future = executor.submit(_case_job, row, cfg, cfd_deadline, retain)
+                    in_flight[future] = index
+                    future.add_done_callback(finished.put)
                 if stop_requested():
                     exhausted = True
                     for session in _owned_sessions():  # running Allrun sessions
                         terminate_session(session, grace_seconds=2)
                 if not in_flight:
                     break
-                done, _ = wait(in_flight, timeout=30, return_when=FIRST_COMPLETED)
-                for future in done:
-                    index = in_flight.pop(future)
-                    result = {}
-                    try:
-                        result = future.result()
-                        if stop_requested() and "extraction" not in result:
-                            frame.loc[index, "status"] = "case_created"  # stopped, not failed; rerun on resume
-                            save_manifest(frame, manifest_path)
-                            continue
-                        record_result(frame, index, result)
-                        frame.loc[index, "qc_reasons"] = json.dumps(result["qc"].get("reasons", []))
-                        if "extraction" in result:
-                            frame.loc[index, "status"] = "extracted"
-                            frame.loc[index, "result_path"] = result["result_path"]
-                            frame.loc[index, "result_sha256"] = result["result_sha256"]
-                            for coefficient, value in result["extraction"]["reference_coefficients"].items():
-                                frame.loc[index, coefficient] = value
-                            completed += 1
-                            consecutive_failures = 0
-                        else:
-                            failures += 1
-                            consecutive_failures += 1
-                            if "extraction_error" in result:
-                                frame.loc[index, "status"] = "extraction_failed"
-                                frame.loc[index, "extraction_error"] = result["extraction_error"]
-                    except Exception as error:
-                        frame.loc[index, "status"] = "failed"
-                        frame.loc[index, "extraction_error"] = repr(error)
+                try:
+                    future = finished.get(timeout=1)
+                except Empty:
+                    continue
+                index = in_flight.pop(future)
+                result = {}
+                try:
+                    result = future.result()
+                    budget_timeout = "cfd_wall_time_budget" in result["qc"].get("reasons", ())
+                    if budget_timeout:
+                        exhausted = True
+                        status.setdefault("stop_reason", "cfd_wall_time_budget")
+                    if (stop_requested() or budget_timeout) and "extraction" not in result:
+                        frame.loc[index, "status"] = "case_created"  # stopped, not failed; rerun on resume
+                        save_manifest(frame, manifest_path)
+                        continue
+                    record_result(frame, index, result)
+                    frame.loc[index, "qc_reasons"] = json.dumps(result["qc"].get("reasons", []))
+                    if "extraction" in result:
+                        frame.loc[index, "status"] = "extracted"
+                        frame.loc[index, "result_path"] = result["result_path"]
+                        frame.loc[index, "result_sha256"] = result["result_sha256"]
+                        for coefficient, value in result["extraction"]["reference_coefficients"].items():
+                            frame.loc[index, coefficient] = value
+                        completed += 1
+                        consecutive_failures = 0
+                    else:
                         failures += 1
                         consecutive_failures += 1
-                    save_manifest(frame, manifest_path)
-                    # Commit the sample path/hash/status before discarding any
-                    # raw outputs: a crash always leaves a recoverable state.
-                    if frame.loc[index, "status"] == "extracted" and result.get("prune_raw"):
-                        _prune_transient_outputs(Path(frame.loc[index, "case_dir"]))
-                    update("running_cfd", accepted_cases=completed, failed_cases=failures,
-                           active_cases=len(in_flight), last_case=str(frame.loc[index, "case_id"]),
-                           counts=frame.status.value_counts().to_dict())
-                    if consecutive_failures >= int(options.get("stop_after_consecutive_failures", 6)) or (
-                        completed + failures >= 30 and failures / (completed + failures) > float(options.get("maximum_fail_fraction", .3))
-                    ):
-                        exhausted = True
-                        status["stop_reason"] = "excessive_case_failures"
-        atomic_json(paths["dataset"] / "coverage.json", campaign_coverage(frame, binning, gate))
+                        if "extraction_error" in result:
+                            frame.loc[index, "status"] = "extraction_failed"
+                            frame.loc[index, "extraction_error"] = result["extraction_error"]
+                except Exception as error:  # noqa: BLE001 - commit worker failures before draining other jobs
+                    if stop_requested():
+                        frame.loc[index, "status"] = "case_created"
+                        save_manifest(frame, manifest_path)
+                        continue
+                    frame.loc[index, "status"] = "failed"
+                    frame.loc[index, "extraction_error"] = repr(error)
+                    failures += 1
+                    consecutive_failures += 1
+                frame.loc[index, "completion_order"] = completed + failures
+                save_manifest(frame, manifest_path)
+                if not plan.get("stop_reason") and _case_limit_reached(
+                        completed, failures, consecutive_failures, options):
+                    exhausted = True
+                    latch_failure_stop()
+                # Commit the sample path/hash/status before discarding any
+                # raw outputs: a crash always leaves a recoverable state.
+                if frame.loc[index, "status"] == "extracted" and result.get("prune_raw"):
+                    _prune_transient_outputs(Path(frame.loc[index, "case_dir"]))
+                update("running_cfd", accepted_cases=completed, failed_cases=failures,
+                       active_cases=len(in_flight), consecutive_failures=consecutive_failures,
+                       last_case=str(frame.loc[index, "case_id"]),
+                       counts=frame.status.value_counts().to_dict())
+        # Interrupted cases bypass the completion update above.
+        status.update(active_cases=0, counts=frame.status.value_counts().to_dict())
+        coverage = campaign_coverage(frame, binning, gate, options)
+        atomic_json(paths["dataset"] / "coverage.json", coverage)
         if stop_requested():
             update("stopped", stop_reason="requested_process_stop")
             return status
-        good = frame[frame.status == "extracted"]
-        if len(good) < int(options.get("minimum_samples_for_training", 100)):
-            raise RuntimeError(f"Only {len(good)} accepted samples; insufficient for configured training gate")
-        geometry_counts = good.groupby("split").geometry_group.nunique().to_dict()
-        minimum_geometries = int(options.get("minimum_geometries_per_split", 3))
-        if any(geometry_counts.get(split, 0) < minimum_geometries for split in ("train", "validation", "test")):
-            raise RuntimeError(f"Too few independent geometries per split: {geometry_counts}")
-        update("packing_dataset", accepted_cases=len(good), geometry_counts=geometry_counts)
+        if plan.get("stop_reason") == "excessive_case_failures":
+            raise RuntimeError("Campaign failed its acceptance-rate gate. Training withheld pending investigation.")
+        support = coverage["training_support"]
+        if not support["passed"]:
+            raise RuntimeError("Training withheld. " + ". ".join(support["reasons"]))
+        update("packing_dataset", accepted_cases=completed, geometry_counts=support["independent_groups"])
         pack_dataset(cfg)
-        attempted_count = int(frame.status.isin(["extracted", "failed", "extraction_failed"]).sum())
-        failed_count = int(frame.status.isin(["failed", "extraction_failed"]).sum())
-        if status.get("stop_reason") == "excessive_case_failures" or (
-            attempted_count >= 30 and failed_count / attempted_count > float(options.get("maximum_fail_fraction", .3))
-        ):
-            raise RuntimeError("Campaign failed its acceptance-rate gate; dataset saved for diagnosis, training withheld")
         if training_config:
+            verify_validation_gate(config_path, gate_path, gate)
             if (plan["cfd_source_sha256"] != _cfd_source_hashes()
                     or config_sha256(config_path) != config_hash
                     or gate["reference_sha256"] != _validation_reference_hashes()):

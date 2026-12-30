@@ -2,5 +2,19 @@ The OpenFOAM blockMesh/extrudeMesh topology and several dictionary conventions
 are adapted from the OpenFOAM Foundation 14 aerofoilNACA0012Steady tutorial.
 OpenFOAM is Copyright OpenFOAM Foundation and distributed under GPL.
 
-The conditioned 2D model is derived from the model.py supplied by the user. Its
-use remains subject to the upstream AB-UPT implementation's license.
+The workflow is distributed under GPL-3.0-or-later. The model components
+described below carry separate terms.
+
+Licensed by Emmi AI under the Emmi AI Non-Production License (ENPL)
+
+The conditioned 2D model in ab_upt/model_2d_conditioned.py adapts the
+AB-UPT implementation from Emmi AI at commit
+2211068fd58600c52ed38de692f020e2d2b7c987. The adaptation changes the
+coordinate system, operating-condition inputs and output fields. Vendored
+modules have namespaced imports. See ab_upt/MODEL_CHANGES.md and
+ab_upt/_vendor/PROVENANCE.json. The ENPL (LicenseRef-ENPL) in
+ab_upt/_vendor/LICENSE includes restrictions on derivatives and model outputs.
+Keep ab_upt/_vendor/Notice with those files.
+
+The source checkout includes selected AeroSandbox 4.2.10 coordinate files
+and UIUC experimental references. See data/README.md for origins and notices.

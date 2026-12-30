@@ -150,11 +150,13 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
         else:
             final_time = float(times[-1].group(1))
             report["final_time"] = final_time
-            final_block = text[times[-1].end():]
+            end = endings[-1].start() if report["solver_reached_end"] else len(text)
+            final_block = text[times[-1].end():end]
             # A previous completed run in an appended log cannot certify the
             # active run. OpenFOAM prints this marker after its last iteration.
             report["residual_control_converged"] = bool(re.search(
-                r"(?:solution|SIMPLE|PIMPLE).*converged", final_block, re.IGNORECASE,
+                r"^[ \t]*(?:SIMPLE|PIMPLE) solution converged in [1-9]\d* iterations?\.?[ \t]*$",
+                final_block, re.MULTILINE,
             ))
             residuals: dict[str, float] = {}
             for field, value in re.findall(
@@ -164,18 +166,21 @@ def evaluate_case(case_dir: str | Path, cfg: dict[str, Any]) -> dict[str, Any]:
                     residual = float(value)
                 except ValueError:
                     residual = float("nan")
-                if np.isfinite(residual) and np.isfinite(residuals.get(field, 0.0)):
+                if residual >= 0 and np.isfinite(residual) and np.isfinite(residuals.get(field, 0.0)):
                     residuals[field] = max(residuals.get(field, 0.0), residual)
                 else:
                     residuals[field] = float("nan")
-            report["final_initial_residuals"] = residuals
+            report["final_initial_residuals"] = {
+                key: value if np.isfinite(value) else None for key, value in residuals.items()
+            }
             if not residuals or not all(np.isfinite(list(residuals.values()))):
                 reasons.append("missing_or_nonfinite_residuals")
             if qc_cfg.get("check_final_residuals", True):
                 for field, threshold in cfg["solver"].get("residual_control", {}).items():
-                    fields = [key for key in residuals if key == field or
-                              (field == "U" and key in {"Ux", "Uy", "Uz"})]
-                    if not fields or any(residuals[key] > float(threshold) for key in fields):
+                    required = {"Ux", "Uz"} if field == "U" else {field}
+                    fields = required | ({"Uy", "U"} & residuals.keys() if field == "U" else set())
+                    if not required.issubset(residuals) or any(
+                            not 0 <= residuals[key] <= float(threshold) for key in fields):
                         reasons.append(f"residual_above_limit_{field}")
         if qc_cfg.get("require_residual_control", True) and not report["residual_control_converged"]:
             reasons.append("residual_control_not_reached")

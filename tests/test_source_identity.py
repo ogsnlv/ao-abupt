@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from aerofoam_upt import campaign, validation
+from ao_abupt import campaign, validation
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def source_checkout(tmp_path, monkeypatch):
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for name in ("pyproject.toml", "requirements.lock.txt", "README.md", "LICENSE", "NOTICE"):
         shutil.copyfile(original / name, checkout / name)
-    monkeypatch.setattr(campaign, "__file__", str(checkout / "src/aerofoam_upt/campaign.py"))
+    monkeypatch.setattr(campaign, "__file__", str(checkout / "src/ao_abupt/campaign.py"))
     return checkout
 
 
@@ -50,8 +50,8 @@ def test_saved_cfd_validation_survives_unrelated_source_changes(source_checkout,
     assert replay["study_signature"] == plan["study_signature"]
 
 
-@pytest.mark.parametrize("name", ["src/aerofoam_upt/mesh.py", "src/aerofoam_upt/qc.py",
-                                 "src/aerofoam_upt/validation.py", "scripts/environment.sh",
+@pytest.mark.parametrize("name", ["src/ao_abupt/mesh.py", "src/ao_abupt/qc.py",
+                                 "src/ao_abupt/validation.py", "scripts/environment.sh",
                                  "requirements.lock.txt"])
 def test_cfd_implementation_change_rejects_saved_validation(source_checkout, tmp_path, name):
     config = source_checkout / "config/workflow.uav.yaml"

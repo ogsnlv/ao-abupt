@@ -1,7 +1,7 @@
 import numpy as np
 
-from aerofoam_upt.cst import coordinates_from_cst, fit_cst
-from aerofoam_upt.naca import naca4_coordinates
+from ao_abupt.cst import coordinates_from_cst, fit_cst
+from ao_abupt.naca import naca4_coordinates
 
 
 def test_cst_roundtrip_naca2412():

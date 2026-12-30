@@ -8,7 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from aerofoam_upt.config import load_config
+from ao_abupt.config import load_config, solver_case_timeout
+from ao_abupt.validation import validation_mesh_estimates
 
 REQUIRED_OPENFOAM_COMMANDS = (
     "blockMesh",
@@ -35,8 +36,24 @@ def main() -> int:
     print(f"Configuration: {Path(args.config).resolve()}")
     print(f"Work root:     {cfg['project']['root']}")
     print(f"Airfoil input: {cfg['airfoils']['input_dir']}")
+    timeout = solver_case_timeout(cfg["solver"])
+    print("Production timeout per case:", "none" if timeout is None else f"{timeout:g} s")
 
-    missing = [name for name in (*REQUIRED_OPENFOAM_COMMANDS, "simpleFoam") if shutil.which(name) is None]
+    nproc = int(cfg["solver"]["parallel"]["processes_per_case"])
+    if nproc < 1:
+        print("processes_per_case must be at least one.", file=sys.stderr)
+        return 4
+    try:
+        estimates = validation_mesh_estimates(cfg)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 5
+    for name, value in estimates.items():
+        print(f"{name:24s} estimated wake aspect ratio {value:,.0f}")
+    commands = [*REQUIRED_OPENFOAM_COMMANDS, "simpleFoam"]
+    if nproc > 1:
+        commands.append("mpirun")
+    missing = [name for name in commands if shutil.which(name) is None]
     if missing:
         print("Missing OpenFOAM commands: " + ", ".join(missing), file=sys.stderr)
         return 0 if args.allow_no_openfoam else 2
@@ -51,10 +68,6 @@ def main() -> int:
         )
         return 3
 
-    nproc = int(cfg["solver"]["parallel"]["processes_per_case"])
-    if nproc < 1:
-        print("processes_per_case must be at least one.", file=sys.stderr)
-        return 4
     print(f"MPI ranks/case: {nproc}")
     print("Preflight checks passed.")
     return 0

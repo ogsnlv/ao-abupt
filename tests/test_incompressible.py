@@ -4,10 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from aerofoam_upt.case import render_case
-from aerofoam_upt.config import load_config
-from aerofoam_upt.extract import _pressure_and_shear_scales
-from aerofoam_upt.physics import solver_family_metadata, state_from_re_ma
+from ao_abupt.case import render_case
+from ao_abupt.config import load_config
+from ao_abupt.extract import _pressure_and_shear_scales
+from ao_abupt.physics import solver_family_metadata, state_from_re_ma
 
 
 def test_incompressible_case_uses_native_units_and_low_re_wall(tmp_path):
@@ -66,7 +66,7 @@ def test_kinematic_fields_give_dynamic_coefficients():
 
 
 def test_explicit_turbulence_convection_is_validated_and_rendered():
-    from aerofoam_upt.case import _fv_schemes
+    from ao_abupt.case import _fv_schemes
     default_inc = _fv_schemes(True)
     assert 'turbulence      bounded Gauss linearUpwind limited;' in default_inc
     upwind = _fv_schemes(True, 'upwind')
@@ -80,7 +80,7 @@ def test_explicit_turbulence_convection_is_validated_and_rendered():
 
 
 def test_transition_relaxation_overrides_preserve_other_equations():
-    from aerofoam_upt.case import _fv_solution
+    from ao_abupt.case import _fv_solution
     cfg = load_config(Path(__file__).resolve().parent / 'fixtures/workflow.minimal.yaml')
     cfg['solver']['relaxation_factors'] = {}
     baseline = _fv_solution(cfg, True)
@@ -98,7 +98,7 @@ def test_transition_relaxation_overrides_preserve_other_equations():
 
 
 def test_nonorthogonal_correction_is_explicit_and_validated():
-    from aerofoam_upt.case import _fv_schemes
+    from ao_abupt.case import _fv_schemes
     baseline = _fv_schemes(True, 'upwind')
     corrected = _fv_schemes(True, 'upwind', 'corrected')
     assert 'default         Gauss linear corrected;' in corrected
@@ -109,7 +109,7 @@ def test_nonorthogonal_correction_is_explicit_and_validated():
 
 
 def test_gradient_scheme_reproduces_converged_naca_dictionary():
-    from aerofoam_upt.case import _fv_schemes
+    from ao_abupt.case import _fv_schemes
     # Golden dictionary from the controlled NACA0012 Re500k/alpha4 study:
     # classical SIMPLE, native Gauss gradients, upwind turbulence, corrected
     # nonorthogonal terms. That case met unchanged residual/force/y+ gates.

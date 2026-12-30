@@ -13,31 +13,39 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from aerofoam_upt.campaign import (
+from ao_abupt.campaign import (
     SOURCE_IDENTITY_SCHEMA_VERSION,
     _cfd_source_hashes,
     _training_source_hashes,
     atomic_json,
     run_campaign,
 )
-from aerofoam_upt.config import config_sha256, load_config
-from aerofoam_upt.validation import run_validation
+from ao_abupt.config import config_sha256, load_config
+from ao_abupt.validation import run_validation
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/workflow.uav.yaml")
     parser.add_argument("--training-config", default="config/training.uav.yaml")
-    parser.add_argument("--root", default="work/uav_run_c1m")
-    parser.add_argument("--validation-root", default="work/uav_validation_c1m")
+    parser.add_argument("--root", type=Path, help="Defaults to a run directory beside the configured campaign")
+    parser.add_argument("--validation-root", help="Defaults to the directory of campaign.validation_gate")
     parser.add_argument("--deadline-utc", help="Absolute deadline, e.g. 2026-10-15T13:53:46Z; "
                                                "it can only shorten the saved budget")
     args = parser.parse_args(argv)
     args.config = str(Path(args.config).resolve())
     args.training_config = str(Path(args.training_config).resolve())
-    args.validation_root = str(Path(args.validation_root).resolve())
     cfg = load_config(args.config)
-    root = Path(args.root).resolve()
+    gate_path = Path(cfg["campaign"]["validation_gate"]).resolve()
+    args.validation_root = str(Path(args.validation_root).resolve() if args.validation_root else gate_path.parent)
+    campaign = Path(cfg["project"]["root"]).resolve()
+    # Keep the shared clock and provenance with the selected campaign family.
+    if args.root is not None:
+        root = args.root.resolve()
+    elif campaign.name == "uav_campaign" or campaign.name.startswith("uav_campaign_"):
+        root = campaign.with_name("uav_run" + campaign.name.removeprefix("uav_campaign"))
+    else:
+        root = campaign.with_name(campaign.name + "_run")
     root.mkdir(parents=True, exist_ok=True)
     lock = root / ".pipeline.lock"
     # The kernel releases flock when its owner dies; the file itself is never removed.
@@ -84,7 +92,6 @@ def main(argv: list[str] | None = None) -> int:
             plan = {"schema_version": SOURCE_IDENTITY_SCHEMA_VERSION,
                     "started_epoch": started, "deadline_epoch": started + 3600 * maximum_hours,
                     "provenance": provenance}
-            atomic_json(plan_path, plan)
         deadline = float(plan["deadline_epoch"])
         if args.deadline_utc:
             moment = datetime.fromisoformat(args.deadline_utc.replace("Z", "+00:00"))
@@ -98,11 +105,13 @@ def main(argv: list[str] | None = None) -> int:
             return signalled or time.time() >= deadline
 
         gate = Path(args.validation_root) / "validation_gate.json"
-        if Path(cfg["campaign"]["validation_gate"]).resolve() != gate:
+        if gate_path != gate:
             raise RuntimeError("Campaign validation_gate must match --validation-root/validation_gate.json")
         deadline_utc = datetime.fromtimestamp(deadline, timezone.utc).isoformat()
+        plan["deadline_epoch"] = deadline
+        atomic_json(plan_path, plan)
         if stopped():
-            update("stopped", reason="requested_stop_or_wall_time_budget")
+            update("stopped", reason="requested_stop_or_wall_time_budget", deadline_utc=deadline_utc)
             return 2
         update("validation", deadline_utc=deadline_utc)
         with (root / "validation.log").open("a") as log, contextlib.redirect_stdout(log):

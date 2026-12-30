@@ -1,0 +1,13 @@
+# Shell scripts and OpenFOAM dictionaries need LF on every checkout.
+* text=auto eol=lf
+*.pdf binary
+*.png binary
+*.jpg binary
+*.zip binary
+
+# These bytes participate in provenance and validation checks. Some UIUC
+# originals use CRLF, so neither checkin nor checkout should normalize them.
+/data/reference/** -text whitespace=-blank-at-eol,-blank-at-eof
+/data/uav_airfoils/*.dat -text whitespace=-blank-at-eol,-blank-at-eof
+/data/uav_airfoils/import_manifest.json -text
+/ab_upt/_vendor/** -text whitespace=-blank-at-eol

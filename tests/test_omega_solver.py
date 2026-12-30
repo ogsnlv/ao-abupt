@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from aerofoam_upt.case import _fv_solution
+from ao_abupt.case import _fv_solution
 
 
 def measured_configuration():

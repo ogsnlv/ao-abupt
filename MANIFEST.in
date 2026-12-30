@@ -1,0 +1,13 @@
+include README.md CONTRIBUTING.md LICENSE NOTICE requirements*.txt
+include ab_upt/MODEL_CHANGES.md
+recursive-include scripts *.py *.sh
+recursive-include config *.uav.yaml
+recursive-include docs *.md *.csv *.png
+recursive-include examples *.py
+recursive-include tests *.py
+include tests/fixtures/workflow.minimal.yaml
+include tests/fixtures/fvSchemes.* tests/fixtures/fvSolution.*
+include data/README.md data/raw_airfoils/README.md
+include data/uav_airfoils/import_manifest.json data/uav_airfoils/LICENSE-AeroSandbox.txt
+include data/uav_airfoils/*.dat
+recursive-include data/reference/uiuc_e387_vol4 *.html *.json *.csv *.txt *.TXT *.pdf *.dat

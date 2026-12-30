@@ -22,7 +22,7 @@ from ab_upt._vendor.modules.blocks import PerceiverBlock, TransformerBlock
 from ab_upt._vendor.modules.continuous_sincos_embed import ContinuousSincosEmbed
 from ab_upt._vendor.modules.rope_frequency import RopeFrequency
 from ab_upt._vendor.modules.supernode_pooling_posonly import SupernodePoolingPosonly
-from aerofoam_upt.physics import FLOW_CONVENTION
+from ao_abupt.physics import FLOW_CONVENTION
 
 
 class AnchoredBranchedUPT(nn.Module):

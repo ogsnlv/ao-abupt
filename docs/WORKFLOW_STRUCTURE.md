@@ -1,7 +1,9 @@
 # Current workflow structure
 
-The integrated workflow has two major phases: first it validates the CFD method;
-only then does it generate the 120-airfoil production campaign.
+The integrated driver checks the formal CFD pilot before scheduling any
+of the 120 production geometries. The earlier one-hour study informs
+scientific review and falls outside the driver's automatic gate.
+See the [current decision](TEST_REPORT.md#campaign-status) before launching.
 
 ```text
 CFD validation gate
@@ -16,7 +18,7 @@ Build one reusable mesh per geometry
         ↓
 Run up to 1,920 CFD cases
         ↓
-QC → extract accepted cases → discard failed cases
+QC → extract accepted cases and retain failure records
         ↓
 Pack dataset and fit train-only normalization
         ↓
@@ -45,7 +47,11 @@ production campaign starts only if all required validation checks pass:
 - positive lift at +4°.
 
 The resulting gate is tied to the workflow configuration, CFD implementation,
-and reference files.
+and reference files. All eight grids must pass the mesh checks before the
+first solver starts. The 1.4× fine grid has a 14,400-second solver cap.
+The remaining seven validation cases have 7,200 seconds each. A formal pass still
+leaves the prospective numerical checks and scientific review described
+in the [validation plan](VALIDATION_PLAN.md).
 
 ## 2. Prepare 120 production geometries
 
@@ -131,8 +137,10 @@ parameters.
 
 If a mesh fails, every pending case for that geometry is marked `mesh_failed`.
 The campaign stops completely if the mesh-failure fraction exceeds its limit.
-The current report records 118 of 120 geometries passing mesh screening, with
-two excluded.
+All [120 production meshes](results/meshes-v2.csv)
+passed the current wall-resolved 2D checks. The same mesh screen
+also verified eight validation and six held-out grids. Flow convergence
+is checked separately for every operating point.
 
 ## 6. Schedule CFD cases
 
@@ -152,23 +160,24 @@ campaign early.
 
 The campaign runs at most three simultaneous cases with four MPI ranks per
 case, for up to 12 OpenFOAM ranks in normal operation. Each case uses
-`simpleFoam` with SST-LM and a maximum wall-time and iteration budget.
+`simpleFoam` with SST-LM and up to 48,000 iterations. Production solves have
+no individual wall-time limit. If the shared CFD deadline interrupts a
+solve, the campaign marks it pending and excludes it from the failure count.
 
 ## 7. Quality-control every CFD result
 
-Completing `simpleFoam` is insufficient. Each case must also pass checks for:
+Each accepted result must pass all of these checks.
 
-- solver return code and completion;
-- configured residual thresholds;
-- lift and drag history stability;
-- finite coefficients and fields;
-- maximum wall y+;
-- force and field time consistency;
-- extracted surface-force agreement with `forceCoeffs`;
-- correct solver family, turbulence model, and units.
+- Successful workflow exit and an affirmative final solver convergence message
+- Configured residual thresholds including both Ux and Uz
+- Lift, drag and pitching moment variation and drift over the final 300 steps
+- Finite coefficients and fields
+- Maximum wall y+ of 1
+- Matching force and field times
+- Extracted surface forces consistent with `forceCoeffs`
+- Correct solver family, turbulence model and units
 
-A failed case is not converted into a zero-valued sample. It is marked failed
-and excluded.
+The workflow records failures and excludes those cases from training.
 
 The campaign stops early if:
 
@@ -203,28 +212,30 @@ histories, and extracted data are retained.
 
 ## 9. Decide whether training is allowed
 
-The campaign does not require all 1,920 cases to succeed. It trains on the
-accepted subset, but only if:
+Training requires 400 accepted cases and six independent groups per split.
+At least 76 of the 84 joint condition bins must have training observations.
+At least 48 train, eight validation and six test groups must each have one
+shape with four distinct conditions. The coverage report records any shortfall.
 
-- at least 100 accepted samples exist;
-- train, validation, and test each contain at least three independent geometry
-  groups;
-- the overall failure-rate gate passes;
-- CFD code, active configuration, references, training code, and training
-  configuration have not changed unexpectedly.
+The workflow retains the order of completed CFD attempts. Six consecutive
+failures, or a failure fraction above 0.3 after at least 30 attempts, block
+further submissions and training across restarts. Inputs and solver, reference
+and training identities must still match. Both drivers retain the earliest
+effective deadline.
 
 The 36-hour training reserve stops new CFD submissions before the overall
 deadline so the GPU-training phase has time to run.
 
 ## 10. Pack the dataset
 
-Only cases with status `extracted` enter the dataset. Packing verifies:
+Only cases with status `extracted` enter the dataset. Each NPZ must agree
+with its index record on geometry hash, group, case, split, physical conditions,
+model features and coefficients. The following checks also apply.
 
-- no duplicated case IDs;
-- no geometry crosses splits;
-- no related geometry group crosses splits;
-- result files still match their recorded hashes;
-- all samples use the same solver and turbulence fidelity.
+- Unique case IDs, file paths and sample digests
+- One split per geometry and related geometry group
+- Original extraction hash for every result file
+- Consistent solver and turbulence model across samples
 
 Normalization statistics are fitted using the training split only. Validation
 and test cases never influence normalization.
@@ -268,3 +279,11 @@ The most important count distinction is:
 ```
 
 Only QC-passing, successfully extracted cases become labels.
+
+
+## 12. Score designs at target lift
+
+Use the [experiment guide](EXPERIMENTS.md) to compare coefficient and field
+models on the same split, solve incidence at each mission state, and verify
+the starting shapes and finalists using independent refined CFD. Audit samples
+remain separate from the training dataset.

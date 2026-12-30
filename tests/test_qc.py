@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from aerofoam_upt.qc import evaluate_case, parse_force_coefficients, parse_yplus
+from ao_abupt.qc import evaluate_case, parse_force_coefficients, parse_yplus
 
 
 def _cfg():
@@ -45,6 +45,26 @@ def test_force_parser_and_qc(tmp_path: Path):
     report = evaluate_case(case, _cfg())
     assert report["passed"], report["reasons"]
     assert not report["floating_point_exception"]
+
+
+@pytest.mark.parametrize("replace,with_text,reason", [
+    ("solution converged", "solution not converged", "residual_control_not_reached"),
+    ("solution converged", "solution unconverged", "residual_control_not_reached"),
+    ("SIMPLE solution", "End\nSIMPLE solution", "residual_control_not_reached"),
+    ("for Ux,", "for U,", "residual_above_limit_U"),
+    ("for Uz,", "for Uy,", "residual_above_limit_U"),
+    ("for Uz, Initial residual = 1", "for Uz, Initial residual = -1", "residual_above_limit_U"),
+])
+def test_qc_requires_positive_convergence_and_both_in_plane_residuals(tmp_path, replace, with_text, reason):
+    case = _valid_case(tmp_path)
+    log = case / "log.simpleFoam"
+    content = log.read_text().replace(replace, with_text)
+    if with_text.startswith("End"):
+        content = content.removesuffix("End\n")
+    log.write_text(content)
+    report = evaluate_case(case, _cfg())
+    assert not report["passed"]
+    assert reason in report["reasons"]
 
 
 def test_force_parser_v2512_header_fallback(tmp_path: Path):
@@ -122,7 +142,7 @@ def test_force_histories_are_sorted_by_simulation_time(tmp_path: Path):
 
 
 def test_qc_rejects_case_metadata_with_other_units(tmp_path: Path):
-    from aerofoam_upt.physics import solver_family_metadata
+    from ao_abupt.physics import solver_family_metadata
     case = _valid_case(tmp_path)
     cfg = _cfg()
     metadata = solver_family_metadata(cfg['solver']['family'])

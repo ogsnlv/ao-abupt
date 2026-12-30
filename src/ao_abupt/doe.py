@@ -10,7 +10,7 @@ import pandas as pd
 from scipy.stats import qmc
 
 from .config import ensure_project_dirs
-from .geometry_catalog import geometry_groups, seeded_key
+from .geometry_catalog import geometry_digest, geometry_groups, seeded_key
 from .physics import state_from_re_ma, sutherland_dynamic_viscosity
 
 
@@ -78,14 +78,20 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
 
     metadata_rows = [json.loads(path.read_text(encoding="utf-8")) for path in metadata_files]
     contours = []
-    for path in metadata_files:
+    expected = cfg["airfoils"].get("expected_geometries")
+    if expected is not None and len(metadata_files) != expected:
+        raise ValueError(f"Expected {expected} geometries, found {len(metadata_files)}")
+    for path, row in zip(metadata_files, metadata_rows):
         with np.load(path.parent / "geometry.npz") as archive:
             contours.append(archive["contour"].copy())
+        if path.parent.name != row["airfoil_id"] or geometry_digest(contours[-1]) != row["geometry_sha256"]:
+            raise ValueError(f"Prepared geometry does not match metadata: {path}")
     groups, group_report = geometry_groups(
         metadata_rows, contours,
         tolerance=float(sampling.get("near_duplicate_tolerance_over_c", 0.001)),
     )
 
+    families = {row["airfoil_id"]: row["family_group"] for row in metadata_rows if row.get("family_group")}
     rows: list[dict[str, Any]] = []
     for metadata_path, metadata in zip(metadata_files, metadata_rows):
         airfoil_id = metadata["airfoil_id"]
@@ -121,10 +127,13 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
                 "airfoil_dir": str(metadata_path.parent.resolve()),
                 "split": split,
                 "geometry_group": group_id,
+                "geometry_sha256": metadata["geometry_sha256"],
                 "sampling_mode": mode,
                 "condition_index": condition_index,
                 "status": "planned",
             }
+            if families:
+                row["family_group"] = families.get(metadata.get("parent_airfoil_id", airfoil_id), "")
             for key, value in state_dict.items():
                 if isinstance(value, (tuple, list)):
                     for i, component in enumerate(value):
@@ -136,7 +145,7 @@ def generate_manifest(cfg: dict[str, Any]) -> Path:
     frame = pd.DataFrame(rows)
     manifest_path = paths["manifests"] / "cases.csv"
     if manifest_path.exists():
-        previous = pd.read_csv(manifest_path)
+        previous = pd.read_csv(manifest_path, keep_default_na=False, dtype={"case_id": str, "family_group": str})
         immutable = [column for column in frame.columns if column not in {"status", "airfoil_dir"}]
         # Preserve solver progress on an identical replay. A changed design needs
         # its own project root so labels and split assignments cannot be mixed.

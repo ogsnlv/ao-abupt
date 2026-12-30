@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
-from aerofoam_upt.physics import FLOW_CONVENTION, solver_family_metadata
+from ao_abupt.dataset import (
+    DATASET_VERSION,
+    read_index,
+    validate_index,
+    validate_sample_fidelity,
+    verify_sample_identity,
+)
+from ao_abupt.geometry_catalog import seeded_key
+from ao_abupt.physics import FLOW_CONVENTION, solver_family_metadata
 
 
 def fidelity_from_schema(schema: dict) -> dict:
@@ -29,12 +37,6 @@ def fidelity_from_schema(schema: dict) -> dict:
             "turbulence_model": turbulence_model,
             "wall_shear_convention": shear,
             "mach_interpretation": "Passive atmosphere-derived metadata; solver has no compressibility physics"}
-
-
-def validate_sample_fidelity(sample, fidelity: dict) -> None:
-    for key in ("solver_family", "turbulence_model", "pressure_convention", "wall_shear_convention"):
-        if key not in sample or sample[key].shape != () or str(sample[key].item()) != fidelity[key]:
-            raise ValueError(f"Incompatible sample {key}; expected {fidelity[key]}")
 
 
 class ABUPTAirfoilDataset(Dataset):
@@ -74,7 +76,10 @@ class ABUPTAirfoilDataset(Dataset):
         if schema.get("flow_convention") != FLOW_CONVENTION:
             raise ValueError("Regenerate legacy datasets with the positive-alpha/positive-z flow convention")
         self.fidelity = fidelity_from_schema(schema)
-        frame = pd.read_csv(self.dataset_dir / "index.csv", dtype={"case_id": str, "airfoil_id": str})
+        if schema.get("version") != DATASET_VERSION:
+            raise ValueError("Unsupported dataset schema. Re-extract samples with embedded identities.")
+        frame = read_index(self.dataset_dir / "index.csv")
+        validate_index(frame, all_splits=False)
         self.frame = frame[frame["split"] == split].reset_index(drop=True)
         if self.frame.empty:
             raise ValueError(f"No samples for split {split!r}")
@@ -100,7 +105,12 @@ class ABUPTAirfoilDataset(Dataset):
 
     def _rng(self, index: int) -> np.random.Generator:
         case_id = str(self.frame.iloc[index]["case_id"])
-        case_seed = int(case_id[:16], 16) % (2**32)
+        # Preserve the campaign's existing sampling sequence. Other valid
+        # string IDs need a stable seed that also uses the end of the ID.
+        if re.fullmatch(r"[0-9a-f]{20}", case_id):
+            case_seed = int(case_id[:16], 16) % (2**32)
+        else:
+            case_seed = seeded_key(0, case_id)
         return np.random.default_rng(case_seed ^ self.base_seed ^ (self.epoch * 0x9E3779B1))
 
     def _normalize(self, name: str, values: np.ndarray) -> np.ndarray:
@@ -163,12 +173,9 @@ class ABUPTAirfoilDataset(Dataset):
         if not result_path.is_absolute():
             result_path = self.dataset_dir / result_path
         with np.load(result_path, allow_pickle=False) as sample:
-            validate_sample_fidelity(sample, self.fidelity)
-            if ("flow_convention" not in sample or
-                    str(sample["flow_convention"].item()) != FLOW_CONVENTION):
-                raise ValueError(f"Incompatible sample flow convention: {result_path}")
             arrays = {key: sample[key] for key in sample.files}
-
+        validate_sample_fidelity(arrays, self.fidelity)
+        verify_sample_identity(arrays, row)
         geometry_xy = arrays["geometry_xy"].astype(np.float32)
         n_super = min(self.geometry_supernodes, len(geometry_xy))
         super_idx = np.linspace(0, len(geometry_xy) - 1, n_super, dtype=np.int64)
@@ -255,3 +262,10 @@ def integrate_surface_coefficients(
     cd = torch.dot(force, drag_dir)
     cl = torch.dot(force, lift_dir)
     return torch.stack([cl, cd])
+
+
+def integrate_pitching_moment(cp: torch.Tensor, ctau: torch.Tensor, normal: torch.Tensor,
+                              ds_over_c: torch.Tensor, surface_xy: torch.Tensor) -> torch.Tensor:
+    """Return positive-y Cm about the quarter chord for unscaled x/c and z/c."""
+    force = (-cp * normal + ctau) * ds_over_c[:, None]
+    return (surface_xy[:, 1] * force[:, 0] - (surface_xy[:, 0] - .25) * force[:, 1]).sum()

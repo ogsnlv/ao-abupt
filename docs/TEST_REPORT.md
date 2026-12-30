@@ -1,5 +1,495 @@
 # Verification report
 
+The [shared results](results/README.md) include the v2 pilot, mesh and timing tables
+and one surface example. Raw runs and logs stay in local work directories.
+The [artifact index](results/artifact-digests.csv) records original relative paths and
+SHA-256 digests for readers with access to those archives. Historical commands,
+settings and test counts below describe the revisions in which they ran.
+
+## Campaign status
+
+The v3 workflow removes the one-hour production timeout and the runner's
+implicit two-hour fallback. The 48,000-iteration ceiling, validation timeouts,
+acceptance criteria and shared 168-hour budget remain in effect. The integrated
+workflow reserves the final 36 hours for training. A solve interrupted by the
+shared CFD deadline stays pending and does not count as a failed attempt.
+
+On 2026-12-29, two short four-rank OpenFOAM checks verified the timeout
+passed to the solver process. One allowed the full 3.5 hours remaining in
+the test budget. The other had no deadline. Both ran for just two iterations.
+QC rejected both as expected.
+Across eight validation cases, 186 of 200 rendered inputs matched v2 byte
+for byte. Only directory paths changed in the other 14 metadata files.
+
+The v3 configuration requires its own validation pass. The earlier timing
+study leaves open how many cases will converge and how many accepted samples
+will fit in the campaign budget. Review throughput before a full launch.
+
+## 178,080-cell pilot with wake grading 20 (v2)
+
+**All eight formal cases passed.** The [decision](results/pilot-v2.csv)
+agrees with the independent replay.
+The [case results](results/pilot-v2.csv)
+include histories and checks of the saved fields. All eight runs started
+from uniform fields. NACA 0012 at +4° converged after 12,939 iterations
+with Cl 0.464133. Peak y+ across the eight cases was 0.34542.
+
+| Check | Absolute Cl difference | Absolute Cd difference | Absolute Cm difference |
+| --- | ---: | ---: | ---: |
+| Medium to fine | 0.004476 | 0.0000752 | 0.000699 |
+| Medium to enlarged domain | 0.002515 | 0.0003034 | 0.000018 |
+| Required grid and domain limits | 0.010000 | 0.0005000 | 0.002000 |
+| E387 at Re 300,289 vs. experiment | 0.004873 | 0.0010799 | — |
+| E387 at Re 500,094 vs. experiment | 0.001864 | 0.0010714 | — |
+| Required experimental limits | 0.050000 | 0.0020000 | — |
+
+Every pairing of the final 300 force records met the required grid and
+domain limits. The sensitivity check
+also shows a persistent coarse-to-medium moment difference of about 0.00218.
+It exceeds the indicative limit of 0.002. The original plan makes this
+comparison informational. The two experimental points leave much of the
+Reynolds-number range untested.
+
+### One-hour follow-up study
+
+Only one of five standard-grid pilot cases finished within the former
+3,600-second production limit. In the
+[24-case follow-up](results/timing-v2.csv),
+all 24 cold starts reached that limit. The integrated driver checks the
+eight formal cases only. No production cases or training on CFD data
+were launched.
+
+| 1 m reference chord | Attempted | Accepted | Timeouts |
+| --- | ---: | ---: | ---: |
+| Loiter, cruise and dash on five training shapes | 15 | 0 | 15 |
+| NACA 0012 and E387 controls | 4 | 0 | 4 |
+| Additional probes at operating extremes | 5 | 0 | 5 |
+
+The [protocol](VALIDATION_PLAN.md#prospective-checks-for-the-current-grid)
+required all 19 mission and control cases to pass. Actual lift and drag
+remain unknown. None of the probes supplied a training label.
+
+The [solver histories](results/README.md#timing-study)
+contain 120,509 complete SIMPLE iterations. None met every residual limit.
+At the last complete step pressure was furthest over its limit in 21 cases
+and vertical velocity in three. Twenty cases also exceeded a force-variation
+limit. CLARK Y at dash illustrates the risk of accepting stable forces alone.
+Its force variation was within tolerance while pressure was 43 times its
+limit. No solver reported a fatal error.
+
+The follow-up took 8.00 hours with three concurrent four-rank cases.
+Each completed 3,132–8,616 iterations. The five accepted standard-grid
+pilot cases needed 10,429–21,448 iterations with up to two concurrent jobs.
+The input check
+recovered the prescribed flow settings for all 32 cases. The control grids
+agreed in normalized x and z to within 1.7 × 10⁻¹³ chord. Inlet turbulence,
+reference chord, parallel partitions and computer load can differ. The
+host briefly reached 100°C. CPU assignments
+changed during the first three cases. The study establishes a timing problem
+on this host. It cannot establish divergence or predict time to convergence.
+
+With 36 of 168 hours reserved for training, three workers have at most
+396 case-hours. Even a successful case every hour would miss the 400-sample
+floor. In the planned order,
+434 consecutive successes first satisfy all coverage checks. That requires
+an average of at most 54.75 minutes per attempt before setup, validation or
+failures. A longer time limit alone cannot close this gap. Measure accepted
+cases per hour under controlled concurrency and review the available compute
+before committing to the campaign. Preserve the acceptance criteria.
+
+### Reproducibility and surface labels
+
+The validation process received a stop signal after the first two results.
+The interrupted logs
+were archived. The driver rechecked the completed studies and started the
+fine and enlarged cases again from iteration one. The processor assignment
+was adjusted during validation after the host reported thermal throttling.
+All cases retained four MPI ranks, the same controls and the original clocks.
+
+The first attempt
+was stopped after one completed case. The two interrupted cases and the
+previously accepted case remain excluded from the replacement study.
+
+The surface audit
+found 33 incorrect nose labels on 25 of 134 grids. All 95,002 faces now
+agree with the oriented mesh normals. Re-extracting nine saved field sets
+changed seven side labels and restored the face order. Every other array
+matched exactly after reordering. The maximum change in a double-precision
+integral was 1.39 × 10⁻¹⁷. The replacement plan
+retains the solver inputs and thresholds.
+
+The selection record
+freezes the change after the previous failure. The measurements
+show that the first wake cell is now 0.02130 chord wide, down from 0.03460.
+The final wake cell grew from 0.346 to 0.426 chord. The wake-to-surface
+width ratio at the NACA trailing edge fell from 14.84 to 9.14. All eight
+studies retain their surface coordinates, solver, initial fields and limits.
+The enlarged grid uses 318 wake cells to preserve the first interval.
+
+The separate cold start
+passed NACA 0012 at +4° in 12,946 iterations with Cl 0.464132.
+A termination signal interrupted the first attempt at this diagnostic.
+The restart comparison
+documents the overlap. Neither attempt contributes a formal result.
+
+All 120 campaign grids,
+eight validation meshes and
+six held-out meshes passed the
+unchanged wall-resolved 2D mesh policy. The lowest campaign face interpolation
+weight was 0.07557 and peak non-orthogonality was 67.76°. The maximum
+estimated wake aspect ratios for the coarse and enlarged E387 grids were
+93,957 and 90,023, both below 100,000.
+
+All 260 software tests
+passed on the corrected source. The final checks
+repeated the tests and verified the OpenFOAM installation, package dependencies,
+source hashes and validation decision. An offline wheel build reproduced
+all 48 Python files. All 30 top-level modules imported from the unpacked
+wheel and reconstructed the nine mission states using the supplied inputs.
+The input comparison
+found 186 identical files and 14 changes confined to directory names. The
+catalog comparison
+verified the 1,920 planned conditions and their group assignments.
+The GPU checkpoint test
+found identical values across 258 model and 762 optimizer tensors after
+160 steps with and without interruption. The test used synthetic labels.
+
+### Review findings and regression checks
+
+Run `python -m pytest tests -q` in the project
+environment for the software checks. Mesh and flow results are separate.
+
+| Finding | Current behavior | Regression checks |
+| --- | --- | --- |
+| Wake aspect ratio | Estimates every required grid and checks all eight generated grids before any flow solve. | [Validation](../tests/test_validation.py) |
+| Solver completion | Requires the affirmative final convergence message and both in-plane velocity residuals. | [QC](../tests/test_qc.py) |
+| Stored results | Recomputes the gate from the prescribed cases, snapshots, original receipts and verified coefficients. | [Evidence replay](../tests/test_validation.py) |
+| Input drift | Rejects changed pinned geometry, incorrect catalog size and obsolete settings. | [Catalog](../tests/test_geometry_catalog.py) and [configuration](../tests/test_config.py) |
+| Training data | Requires extraction digests, embedded identities and matching operating conditions. Blocks duplicate content and split leakage. | [Packing](../tests/test_dataset_adapter.py), [training](../tests/test_training.py) and [surface extraction](../tests/test_extraction_integrity.py) |
+| Restarts | Replays completion order and stop decisions, and keeps the earliest deadline. | [Campaign](../tests/test_campaign.py) and [pipeline](../tests/test_pipeline.py) |
+| Sparse operating points | Requires repeated conditions across independent geometry groups and joint training bins. | [Coverage](../tests/test_coverage.py) and [pilot contract](../tests/test_pilot_contract.py) |
+| Optimization | Checks geometry, solves for target lift, applies the moment limit and retains the best feasible design after projection. | [Mission](../tests/test_mission.py) and [optimizer inputs](../tests/test_optimization_context.py) |
+| Scientific comparisons | Supports coefficient and field controls, held-out angle sweeps, and independent checks of both starting and final designs. | [Experiment tests](../tests/test_experiments.py) and [protocol](EXPERIMENTS.md) |
+
+## 178,080-cell pilot with wake grading 10
+
+**Seven of eight cases passed.** The study
+failed because NACA 0012 at +4° exhausted its 7,200-second budget. At the
+last complete iteration, 24,372, the initial pressure residual was 228 times
+the limit and the largest force variation was 4.85 times its limit. The
+decision
+agrees with the replay.
+All six E387 cases, both experimental comparisons and NACA symmetry passed.
+No failed, interrupted or diagnostic case contributes a training sample.
+
+The absolute medium-to-fine changes were 0.009731 in Cl, 0.000134 in Cd and
+0.001769 in Cm. The Cl result was close to the 0.01 limit. A separate pair of continuations
+used half the six outer residual limits. The lift difference fell to 0.009118
+and drag and moment remained within their limits.
+
+An isolated replay saved fields every four iterations. Both pressure components
+peaked near x/c = 0.99415 and z/c = −0.00701, just below the trailing edge.
+The periods of 33.6 and 39.1 iterations describe numerical updates. The
+matched relaxation tests
+showed that reducing either pressure or velocity relaxation left the moment
+oscillation largely intact.
+
+The selection record
+fixes the new resolution and timing budget before solving. At the standard
+resolution there are 168 forward and 180 aft cells on each side, 288 wake
+cells per side and 140 radial layers. Surface and wake counts increase by 20%.
+The fine case has 348,880 cells and a 14,400-second clock. All other validation
+cases retained 7,200 seconds. Production then had a 3,600-second cap. No acceptance
+threshold, solver scheme or iteration limit changed.
+
+| Grid set | Passed mesh QC | Cells per grid |
+| --- | ---: | ---: |
+| Campaign | 120 / 120 | 178,080 |
+| Formal study | 8 / 8 | 124,880–348,880 |
+| Held-out verification | 6 / 6 | 348,880 and 378,684 |
+
+The highest campaign non-orthogonality was 67.76° and the smallest face
+interpolation weight was 0.05856. The mesh logs
+retain the generic warnings evaluated by the project's wall-resolved 2D policy.
+The gate needs accepted flows and coefficient comparisons in addition to these
+mesh checks. Production CFD and training remain on hold.
+
+The 251 software tests
+passed. The integrated launcher now derives its shared run directory from the
+configured campaign. The initial preparation
+stopped before flow solves to make this correction. Of the 200 rendered inputs,
+186 matched the earlier mesh screen byte for byte. The other 14 differed
+only in directory names. The catalog replay
+matched all 1,920 case IDs, physical conditions, geometry digests, groups and
+splits.
+
+### Checkpoint continuity at the new tensor sizes
+
+A synthetic fixture
+used 434 cases, 696 surface queries and 30,000 stored
+volume points per case. The test paused after the first epoch, resumed from
+the saved checkpoint and completed 160 steps. A second run without interruption
+ended with identical values for all 258 model and 762 optimizer tensors. The
+random states, learning-rate schedules and both validation losses also matched
+on this GPU. The 52 synthetic test samples remained unscored. This checks the
+training pipeline independently of CFD prediction quality.
+
+### Coverage under hypothetical rejection patterns
+
+The original schedule first meets the training requirements at 434 successful
+cases. Dropping every tenth case requires 444 attempts. Rotating that offset
+one place per 120-case round moves the first eligible point to 489 attempts.
+In a separate check, removing all cases at 8° and above leaves 1,648 examples
+but only 72 of 84 joint bins. The configured 90% threshold correctly blocks
+training. These scenarios
+assume dispatch-order completion and use no CFD labels.
+
+## Previous 148,400-cell pilot
+
+**The formal study failed.** The decision
+agreed with the replay. Seven of eight cases passed. NACA 0012
+at +4° passed at iteration 11,854 with Cl 0.461160. Both experimental comparisons,
+the domain comparison and symmetry passed. The fine grid exhausted 7,200 seconds
+during iteration 16,926. Pressure was 1.563 times the limit at the last
+complete step. A separate continuation
+converged at 17,847. The absolute differences from medium were 0.010908
+in Cl, 0.000141 in Cd and 0.002026 in Cm. Both lift and moment exceeded their
+limits. The continued case is excluded from the formal decision.
+
+Surface integration identified pressure as the main
+source of the change. The front 30% of the chord accounted for 43% of the
+signed change in lift and the aft 30% accounted for 93% of the change in
+moment. This motivated refinement of both surface sections and the wake.
+
+The frozen plan
+uses the same experimental conditions, solver, residuals, coefficient limits,
+48,000-iteration ceiling and 7,200-second validation cap as the first 1 m pilot.
+Every solve starts from the uniform fields. None of the earlier results can
+count toward this decision.
+
+| Grid set | Passed mesh QC | Cells per grid |
+| --- | ---: | ---: |
+| Campaign | 120 / 120 | 148,400 |
+| Formal study | 8 / 8 | 103,880–290,864 |
+| Held-out verification meshes | 6 / 6 | 290,864 and 315,570 |
+
+The archive
+contains the logs and parameters for all 134 meshes. The catalog replay
+verified all 1,920 case IDs, conditions, geometry digests, groups and splits.
+The worst campaign non-orthogonality was 67.66° and the lowest interpolation
+weight was 0.05861. The full table
+retains the per-grid measurements.
+
+### Why the resolution changed
+
+- The original 84,000-cell family failed NACA 0012 at +4°. Increasing only
+  the radial count to 140 left pressure 7.53 times the limit at iteration
+  48,000. Refining the surface as well passed the same case in 11,850 iterations.
+- At 70% of all revised cell counts, coarse E387 reached the iteration cap
+  with pressure 688 times the limit. The predeclared follow-up
+  kept its 406 surface cells and 168 wake cells per side and increased the
+  radial count from 98 to 140. All wall coordinates matched exactly. The
+  largest relative difference in first-layer height
+  was below 10⁻¹¹. The new coarse diagnostic passed at iteration 10,486.
+- This choice keeps the medium-to-fine comparison at 1.4 times the counts in
+  both directions. Only surface and wake counts change between coarse and
+  medium. A single refinement ratio cannot describe all three grids.
+
+### Software and data integrity
+
+242 tests passed.
+Validation previews and missing OpenFOAM environments preserve prior decisions.
+The standalone and integrated commands derive the validation directory from
+the configured gate. Ruff passed for first-party source, scripts and tests.
+Eleven import findings remain in the unchanged vendored model code.
+The GPU and
+analytic
+exercises reproduced the software checks described below on synthetic data.
+
+The full-size fixture
+initially exposed a loader failure
+on string case IDs. The training-only fix
+accepts those IDs. All 1,920 campaign cases reproduced their original sampling
+at epochs 0, 1 and 99 in a separate check.
+The frozen CFD sources, workflow and study plan did not change.
+
+The repeat exercise
+packed 434 generated samples and checked every file and the training moments.
+Each had 481 contour points, 580 surface queries and 30,000 volume points.
+AB-UPT used 317 training and 65 validation samples. The remaining 52 were
+excluded from scoring. The RTX 4080 SUPER completed one epoch, then resumed
+from the saved checkpoint for a second epoch. The log
+records 160 optimizer steps and a finite, nonzero design gradient after reload.
+Synthetic geometries and labels cannot establish aerodynamic performance.
+
+### Nominal target-lift screen
+
+The NeuralFoil exercise
+used only the 88 planned training shapes. Two failed the leading-edge constraint.
+Of the other 86, nine first failed the moment bound and one first failed the
+dash lift requirement. The same 76 shapes in 62 groups passed at Ncrit 8, 9
+and 10. Ncrit 9 predicted nominal angles of 2.116°, −0.117° and −1.597° for
+the planned training mean in loiter, cruise and dash. The accepted training
+mean will depend on CFD outcomes. This check leaves all 1,920 planned states
+unchanged. Ncrit has no calibrated mapping to the CFD inlet turbulence.
+
+## Wake mesh and integrity checks — 2026-12-25
+
+**The 84,000-cell pilot failed formal validation.** Seven of eight cases passed.
+The gate
+and the independent replay
+agree. The campaign rejected the failed gate in an admission check. No production
+CFD cases or campaign models were started.
+
+The first pilot used the 1 m reference chord, Re 150,000–1,500,000 and a
+240-cell wake with overall grading 10. The original wake used 200 cells and
+grading 20. The grid study uses the original benchmark chord and acceptance
+criteria. The numerical runs use OpenCFD OpenFOAM v2512 with four MPI ranks
+per case. Their frozen study plan
+records the settings, input digests and tolerances.
+
+### Mesh and catalog
+
+| Grid set | Passed the project mesh policy | Cells per grid |
+| --- | ---: | ---: |
+| Campaign geometries | 120 of 120 | 84,000 |
+| Required validation studies | 8 of 8 | 41,160–164,640 |
+| Three independent test groups, two grids each | 6 of 6 | 164,640 and 181,728 |
+
+Coarse E387 and the enlarged domain now have maximum aspect ratios of
+91,733 and 86,474, down from 135,371 and 129,358. The unchanged project
+limit is 100,000. The minimum campaign face interpolation weight was 0.05861,
+above 0.05. OpenFOAM also emits generic aspect-ratio and determinant warnings.
+The mesh archive
+preserves these warnings, the actual metrics and mesh digests. See the
+full table for each grid.
+
+All 1,920 planned case IDs, airfoil IDs, groups and splits matched the previous
+1 m manifest in order. The group counts were 72 training, 13 validation and
+11 test. The preflight and cached mesh replay both passed. A two-iteration
+solver diagnostic was rejected by QC as intended.
+
+The following coverage scenarios
+assume that every scheduled case succeeds. A supported group has at least one
+shape with four distinct operating conditions. The calculation uses the
+campaign scheduler's interleaved order.
+
+| Scheduled cases | Occupied training bins | Supported groups in train / validation / test | Coverage gate |
+| ---: | ---: | ---: | --- |
+| 100 | 48 / 84 | 0 / 0 / 0 | Fail |
+| 400 | 83 / 84 | 27 / 6 / 6 | Fail |
+| 434 | 84 / 84 | 50 / 8 / 8 | Pass |
+| 480 | 84 / 84 | 72 / 13 / 11 | Pass |
+
+The schedule calculation
+first passes at 434 cases. At 433 only seven validation groups have a shape
+with four conditions. The integrated pipeline reserves 36 of 168 hours for
+training. With three concurrent jobs, 132 hours allow an average of 54.7
+minutes per case for the first 434, or 12.4 minutes for all 1,920. Both
+estimates assume continuous utilization and zero overhead. Validation,
+meshing, failed runs and idle time reduce the budget available for accepted
+cases. Actual completion order can differ from dispatch order.
+
+The planned mean training shape passed the pilot geometry checks. A constructed
+shape inside the same coefficient bounds had a minimum gap of −0.21294 chord.
+The hard crossing check rejected it.
+
+### CFD evidence
+
+The case report
+links the original decisions, force histories and residuals. Both interrupted
+attempts were archived after the first validation controller ended. The
+medium and fine studies restarted from zero. The rerun comparison
+shows that four-rank Scotch decompositions can differ with the same input
+files. The maximum differences in Cd across the common iterations were
+0.0000511 on medium and 0.0000438 on fine. Only complete runs enter validation.
+
+| E387 grid at Re 300,289 and 4° | Iterations | Cl | Cd | Cm | Peak y+ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Coarse | 42,510 | 0.849297 | 0.011282 | −0.089407 | 0.220 |
+| Medium | 28,063 | 0.836574 | 0.011346 | −0.086754 | 0.216 |
+| Fine | 12,210 | 0.829527 | 0.011505 | −0.085312 | 0.224 |
+| Enlarged domain | 30,542 | 0.838982 | 0.011026 | −0.086751 | 0.218 |
+| Tu 0.15% | 12,507 | 0.838107 | 0.011360 | −0.086963 | 0.216 |
+
+The required medium-to-fine changes of 0.007047 in Cl, 0.000159 in Cd and
+0.001441 in Cm passed. The medium absolute errors of 0.019574 in Cl and
+0.000846 in Cd passed the first E387 experimental check. The informational
+coarse-to-medium comparison exceeded the lift and moment tolerances.
+The enlarged-domain differences of 0.002408 in Cl, 0.000320 in Cd and
+0.0000033 in Cm passed. Raising the inlet turbulence intensity from 0.08%
+to 0.15% changed drag by 0.000014 in the informational sensitivity check.
+
+The NACA 0012 symmetry check at Re 500,000 and zero incidence passed at
+17,168 iterations. The lift coefficient was 1.03 × 10⁻⁷, the pitching moment
+coefficient was 3.36 × 10⁻⁸, and the peak wall y+ was 0.144.
+
+The NACA 0012 +4° case
+reached 48,000 iterations. The last pressure and Uz residuals were
+1.41 × 10⁻⁵ and 2.78 × 10⁻⁶ against limits of 10⁻⁶ and 2 × 10⁻⁶.
+The pitching moment failed the variation and drift checks. Peak y+ was 0.217.
+Passing the solver QC checks is a prerequisite for testing the sign of lift.
+No coefficient from this failed solve entered the gate or a training sample.
+
+The resolution study
+tested two grids with 140 normal layers. Refining both tangential blocks to
+140 forward and 150 aft cells per side, with aft grading 2.56, reduced
+spacing near x/c = 0.425 from 0.01218 to 0.00644 chord. On that 148,400-cell
+mesh the cold NACA diagnostic
+passed QC and extraction at iteration 11,850. Cl was 0.461160, Cd was
+0.009498 and Cm was −0.001472. This separate run cannot replace the formal case.
+
+The alternative 300-cell wake
+with grading 20 passed all eight mesh checks. Its separate coarse flow trial
+ended at 48,000 iterations with pressure residual 0.001014 and Uz residual
+0.00000919. Both exceeded the original limits. Its wall y+ and force variation
+passed. This trial was excluded from the gate and training.
+
+The separate prospective protocol
+retains the five additional geometry groups and two controls from the earlier
+screen. Extreme Reynolds numbers now match the wider envelope. Seven new
+meshes passed, all 24 input dictionaries were verified on reuse, and no case
+matched a production geometry and operating state. The GOE 165 dash proposal
+remains a boundary check because the external model could not attain target
+lift in the prescribed range.
+
+### Software checks and modeling limits
+
+The Python 3.12 suite
+passed **231 tests**. Preflight, CLI help, dependency checks, shell syntax and
+the whitespace check passed. Ruff reported 16 existing findings across the
+repository, down from 23 on the initial working tree. Eleven are in vendored
+code. No new lint finding appeared.
+
+An RTX 4080 SUPER ran the full-width AB-UPT, both ablations and the coefficient
+control on a small synthetic fixture. Each method produced finite predictions
+and nonzero finite design gradients. In a separate analytic fixture with 1,080
+examples, three MLP seeds and six optimization steps, the optimizer met all
+nine prescribed lift targets within 0.0001 and lowered the predicted test
+objective from 79,604 to 76,343 J/m. These are software exercises. They
+provide no evidence of a real design improvement or campaign throughput.
+
+The second E387 experimental case passed at 21,687 iterations. Its absolute
+errors were 0.015705 in Cl and 0.000837 in Cd. Both comparisons used the
+canonical CST airfoil. The isolated NeuralFoil check
+reproduced the predictions at Ncrit 9 and recorded Ncrit 8 and 10 separately.
+
+| E387 condition | Measured Cl | RANS Cl | NeuralFoil Cl | Measured Cd | RANS Cd | NeuralFoil Cd |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Re 300,289 at 4° | 0.817 | 0.836574 | 0.821476 | 0.0105 | 0.011346 | 0.009651 |
+| Re 500,094 at 4.02° | 0.833 | 0.848705 | 0.823474 | 0.0084 | 0.009237 | 0.007660 |
+
+RANS overpredicted drag on both rows. NeuralFoil underpredicted it on both.
+The two points cannot establish model superiority or accuracy above Re 500,094.
+The [experiment guide](EXPERIMENTS.md) documents the matched protocols.
+
+## Historical results
+
+The entries below record earlier versions and their original work directories.
+Descriptions of active jobs, deadlines and scripts reflect their recorded dates.
+The archived local controllers are outside this checkout. For current commands,
+use the [run guide](RUNNING.md).
+
 ## Reference chord and envelope update — 2026-10-08
 
 The current `config/workflow.uav.yaml` uses a **1 m reference CFD chord** and
@@ -12,7 +502,7 @@ A fresh manifest under `work/uav_campaign_c1m` contains 1,920 planned cases,
 120 geometries and 96 groups. Checks confirmed the physical Re/speed relation,
 fixed pressure, configured condition bounds and identical geometry split
 assignments. The original campaign manifest was not changed. See
-[envelope check](../work/uav_campaign_c1m/envelope_check.json).
+envelope check.
 Training paths now target this new campaign, with a fresh validation gate under
 `work/uav_validation_c1m`.
 
@@ -82,7 +572,7 @@ The historical V2/V4 campaign envelope was Re `200000–1000000`, alpha `−4–
 Tu `0.001–0.005`, reference chord `0.30 m`, pressure `101325 Pa`, temperature
 `288.15 K` and turbulence length `0.01c`; derived speed/Mach were approximately
 `9.7–48.7 m/s` / `0.029–0.143`. The retained
-[V4 candidate](../work/uav_candidate_154k_domain_pair/workflow.yaml) uses
+V4 candidate uses
 LE100/TE200/wake250/radial140 (154000 cells), classic SIMPLE, Gauss linear
 gradients, corrected diffusion, upwind turbulence, `1e-8` absolute linear
 tolerance, `omega minIter 1`, relaxation `0.3/0.3/0.3`, and 48000 iterations
@@ -138,7 +628,7 @@ warm controls and failed studies remain ineligible as production labels.
 
 ## Earlier repair status
 
-Recorded status: 2026-10-08 16:59 Asia/Yerevan (12:59 UTC).
+Recorded on 2026-10-08 at 12:59 UTC.
 
 **The workflow is not yet qualified for production model training.** The V4
 nine-study formal run finished on October 2 with **six accepted and three
@@ -153,7 +643,7 @@ iteration 27,154. On October 8, its original QC was rechecked and actual NPZ
 extraction passed force-integration checks. The medium/fine coefficient deltas
 also satisfy the original limits. This is separate diagnostic evidence: it does
 not replace the failed formal study or qualify a training dataset.
-See [fine continuation verification](../work/validation_repair_oct08/fine_continuation_evidence/verification.json).
+See fine continuation verification.
 
 A new bounded repair pass follows the request to resolve the failures and
 validate. Three partition-preserving pressure diagnostics tested GAMG with a
@@ -161,23 +651,23 @@ validate. Three partition-preserving pressure diagnostics tested GAMG with a
 tolerance on NACA. They reached that inner accuracy but retained the nonlinear
 oscillations. They were stopped for futility after 1,028–2,948 additional
 iterations, with all owned processes cleaned up and the frozen source unchanged.
-See [recorded stop decision](../work/validation_repair_oct08/pressure_diagnostics/early_stop_decision.json)
-and [final pressure report](../work/validation_repair_oct08/pressure_diagnostics/diagnostic_report.json).
+See recorded stop decision
+and final pressure report.
 
 The transition-only trial (ReThetat/gammaInt relaxation 0.3 to 0.1) also
-retained the pressure/velocity mode. It was stopped at 16:55 Asia/Yerevan;
-no owned processes remained and all frozen source hashes still matched.
+retained the pressure/velocity mode. It was stopped at 12:55 UTC.
+No owned processes remained and all frozen source hashes still matched.
 Transported transition-variable changes fell, but substantial local velocity and
-pressure changes persisted. See [transition assessment](../work/validation_repair_oct08/cfd_audit/transition_final_assessment.json).
+pressure changes persisted. See transition assessment.
 
-The current convection-only trial launched at 16:58 Asia/Yerevan. It adds a
+The current convection-only trial launched at 12:58 UTC. It adds a
 separate `gradUConv cellLimited Gauss linear 0.5` reconstruction used only by
 `div(phi,U)`. The physical gradients used by the turbulence model, original
 pressure settings and all original relaxation factors remain unchanged. Bounds
 are two four-rank cases, 45 minutes per case and one hour for the phase. No
 outcome is yet accepted. This changes the discrete convection operator, so any
 selected result still requires fresh formal reference, mesh and domain checks.
-See [convection experiment plan](../work/validation_repair_oct08/convection_diagnostics/experiment_plan.json).
+See convection experiment plan.
 
 A fresh nine-study formal supervisor is staged but has not prepared or launched
 cases. It has a longer provisional eight-hour per-case cap and two concurrent
@@ -360,9 +850,9 @@ The controlled comparison identifies the non-orthogonal correction limiter as
 a cause of the pressure plateau in this SST case. It does **not** validate the
 transition model, experimental agreement, campaign accuracy or a training dataset.
 Reports and preserved provenance are in
-[`uav_incompressible_sst_control`](../work/uav_incompressible_sst_control/diagnostic_report.json),
-[`uav_incompressible_sst_precision`](../work/uav_incompressible_sst_precision/diagnostic_report.json)
-and [`uav_incompressible_sst_corrected`](../work/uav_incompressible_sst_corrected/diagnostic_report.json).
+`uav_incompressible_sst_control`,
+`uav_incompressible_sst_precision`
+and `uav_incompressible_sst_corrected`.
 
 ## Experimental reference and pending gates
 
@@ -446,10 +936,10 @@ field-quality gates; it does not identify those pseudo-iteration changes as
 physical unsteadiness.
 
 Provenance, copied-field hashes and literal scheme differences are retained in
-[`study_provenance.json`](../work/uav_incompressible_classic_unlimited/study_provenance.json).
-The [passing QC](../work/uav_incompressible_classic_unlimited/cases/ed42457497f9fe081687/qc.json),
-[extraction diagnostic](../work/uav_incompressible_classic_unlimited/reports/validated_numerics_diagnostic.json)
-and [late-field comparison](../work/uav_incompressible_classic_corrected/reports/late_field_stationarity.json)
+`study_provenance.json`.
+The passing QC,
+extraction diagnostic
+and late-field comparison
 are retained. The extraction report explicitly sets `training_eligible: false`;
 its manifest remains unextracted and no dataset was packed from this study.
 
@@ -492,11 +982,11 @@ This remains a **warm-start diagnostic excluded from training**. It does not
 establish fresh-start robustness, mesh or domain independence, the second E387
 condition, or complete physical validation. The nominal/CST geometry and tunnel
 uncertainties described above remain applicable. Evidence is retained in the
-[E387 diagnostic report](../work/e387_classic_gauss_gradient/diagnostic_report.json),
-[input provenance](../work/e387_classic_gauss_gradient/diagnostic_provenance.json),
-[case QC](../work/e387_classic_gauss_gradient/cases/f1aae378b032317f4b1b/qc.json),
-[reference comparison](../work/e387_classic_gauss_gradient/reference_comparison/comparison.json)
-and the [omega-only control](../work/e387_classic_omega_precision/diagnostic_report.json).
+E387 diagnostic report,
+input provenance,
+case QC,
+reference comparison
+and the omega-only control.
 
 ## First fresh-start validation: findings at 2026-10-01 15:04 UTC
 
@@ -545,13 +1035,13 @@ spikes on both E387 meshes and the zero-incidence NACA case. This motivates a
 controlled omega-accuracy test after the unchanged-numerics continuations; it
 does not establish physical flow unsteadiness.
 
-Evidence: [formal report](../work/uav_validation/study_report.json),
-[accepted-case plots](../work/uav_validation/plots/accepted_f50ffec34ebe/),
-[moment partition](../work/uav_validation/reports/mesh_moment_diagnostic.json),
-[boundary-layer fields](../work/uav_validation/reports/aft_boundary_layer_diagnostic.json),
-[omega update events](../work/uav_validation/reports/omega_update_pressure_events.json).
+The original records include the formal report (`work/uav_validation/study_report.json`),
+accepted-case plots (`work/uav_validation/plots/accepted_f50ffec34ebe/`),
+moment partition (`work/uav_validation/reports/mesh_moment_diagnostic.json`),
+boundary-layer fields (`work/uav_validation/reports/aft_boundary_layer_diagnostic.json`),
+omega update events (`work/uav_validation/reports/omega_update_pressure_events.json`).
 The exact 125-file source snapshot is archived in
-[`source_snapshot.zip`](../work/uav_run/source_snapshot.zip), with its hash and
+`source_snapshot.zip`, with its hash and
 verification receipt. Revised attempts must retain the original shared deadline,
 **2026-10-08 13:53:46 UTC**, rather than restarting a new week.
 
@@ -564,12 +1054,12 @@ QC, medium/fine comparison, domain comparison, and the symmetry check (unassesse
 because the failed zero-incidence case has no accepted coefficients). The pipeline exited at validation
 and did not start production or training; separate diagnostic continuations
 remain in progress. See the immutable completed
-[first validation gate](../work/uav_validation/validation_gate.json).
+first validation gate (`work/uav_validation/validation_gate.json`).
 
 ## Omega controls completed, 2026-10-01 15:59 UTC
 
 The original source and formal artifacts remained unchanged through all control
-runs; the [final provenance receipt](../work/e387_omega_miniter_pair/final_provenance_verification.json)
+runs; the final provenance receipt
 confirms that their owned solver sessions have ended. None of these controls is
 a training label or a replacement for the failed formal gate.
 
@@ -601,13 +1091,13 @@ with a damped iterative transient. This is not evidence of physical flow
 unsteadiness. Last-1000-step near-body field changes remained measurable:
 RMS delta-U/U-infinity = 0.000444, RMS delta-Cp = 0.000539, and maximum delta-Cp
 = 0.00983. Coefficient stability alone does not establish pointwise field
-stationarity. See the [final comparison](../work/e387_omega_miniter_pair/final_comparison.json)
-and [history plot](../work/e387_omega_miniter_pair/diagnostic_histories.png).
+stationarity. See the final comparison
+and history plot.
 
 The selected next candidate keeps all original residual, force, grid/domain,
 reference and y+ acceptance limits. It adds omega `minIter 1`, corrects domain
-spacing, and increases maximum iterations to 48000. Validation cases may run for
-7200 seconds; production remains capped at 3600 seconds per case. Fresh uniform
+spacing, and increases maximum iterations to 48000. This candidate allowed
+7200 seconds for validation and 3600 seconds per production case. Fresh uniform
 initialization and a new eight-case gate are required. The original week deadline
 remains 2026-10-08 13:53:46 UTC.
 
@@ -616,9 +1106,9 @@ remains 2026-10-08 13:53:46 UTC.
 The reviewed revision passed **154 tests in 25.82 seconds**, owned-code Ruff
 checks and the pinned OpenCFD v2512 preflight. Its 130-file source archive has
 SHA-256 `0790a6c32a89169cb60d9ee574240e7a0aeb5e966ed8e5a30318a7f4891bfb07`.
-The [software receipt](../work/uav_run_v2/software_checks.json),
-[revision receipt](../work/uav_run_v2/revision_receipt.json) and
-[inherited budget plan](../work/uav_run_v2/pipeline_plan.json) preserve the checks,
+The software receipt,
+revision receipt and
+inherited budget plan preserve the checks,
 exact inputs and unchanged deadline. Source/configuration/README are frozen
 again for the new gate under `work/uav_validation_v2`.
 
@@ -650,7 +1140,7 @@ these are volume-weighted CFD comparisons, not surrogate metrics. The local
 gammaInt difference reaches 0.144. This records initialization/stopping
 repeatability, not a rigorous uncertainty bound or pointwise stationarity proof.
 The warm control remains failed under its stricter QC and excluded from training.
-See the [repeatability report](../work/uav_validation_v2/reports/medium_cold_warm_repeatability.json).
+See the repeatability report (`work/uav_validation_v2/reports/medium_cold_warm_repeatability.json`).
 
 
 ## Revised validation progress, 2026-10-01 17:07 UTC
@@ -710,7 +1200,7 @@ window. SIMPLE iteration count is not physical time; these observations do not
 establish physical flow unsteadiness. The original 48000-iteration/7200-second
 formal caps remain active. A separate matched-relaxation diagnostic is being
 prepared; it cannot supply training labels or replace the fresh validation gate.
-See the [read-only trend audit](../work/uav_validation_v2/reports/naca_positive_trend.json).
+See the read-only trend audit (`work/uav_validation_v2/reports/naca_positive_trend.json`).
 
 ## Completed second validation, 2026-10-01 18:02 UTC
 
@@ -724,8 +1214,8 @@ y+ 0.31586; a bounded numerical cycle is not an accepted steady solution.
 The positive-incidence sign test was left unassessed because this case failed QC.
 
 The completed gate and receipt are preserved in
-[completed_validation_gate.json](../work/uav_run_v2/completed_validation_gate.json)
-and [completed_validation_receipt.json](../work/uav_run_v2/completed_validation_receipt.json).
+completed_validation_gate.json
+and completed_validation_receipt.json.
 All 130 frozen source hashes remained unchanged. No production campaign or
 campaign training was launched. The original deadline remains
 2026-10-08 13:53:46 UTC; a later revision does not receive a new week.
@@ -737,7 +1227,7 @@ control finished at 31000; the 0.15 treatment stopped at the declared main-stage
 guard when formal validation ended, after 8880 complete new iterations.
 Interruption-related missing-field flags are not evidence of physical divergence.
 This experiment does not support adopting 0.15. Neither restart is a training
-label. See the [final relaxation assessment](../work/naca_positive_relaxation_diagnostic/reports/FINAL_ASSESSMENT.md).
+label. See the final relaxation assessment.
 
 ## Streamwise refinement diagnostic, 2026-10-01 18:13 UTC
 
@@ -758,7 +1248,7 @@ maximum y+ was 0.31620, but a smaller recurring cycle remained. This is evidence
 of mesh sensitivity, not proof of convergence or physical unsteadiness.
 
 No diagnostic fields were extracted or promoted. See the
-[complete diagnostic receipt](../work/naca_streamwise_refinement_diagnostic/nte150/flow_diagnostic/diagnostic_result.json).
+complete diagnostic receipt.
 Any selected numerical change still requires fresh formal validation before
 production labels or model training can begin.
 
@@ -777,7 +1267,7 @@ median was 1.65782e-5, versus 1.65947e-5 for the matched classical-SIMPLE contro
 late lift excursions remained approximately 0.0009 in both. This isolated switch
 does not support changing the production coupling algorithm. No diagnostic
 fields were extracted or promoted, and all 130 frozen source hashes remained
-unchanged. See the [final SIMPLEC assessment](../work/naca_simplec_diagnostic/reports/final_assessment.json).
+unchanged. See the final SIMPLEC assessment.
 
 ## Further numerical controls, 2026-10-01 18:55 UTC
 
@@ -791,7 +1281,7 @@ approximately 790-iteration mode. Saved fields every 500 iterations undersample
 the new mode, so differences between those fields cannot uniquely locate its
 cause. Missing final turbulence residuals and export mismatches partly reflect
 the timeout interruption; complete parsed steps stayed finite. See the
-[balanced-mesh assessment](../work/naca_balanced_mesh_diagnostics/te200_le100_wake250/flow_diagnostic/reports/FINAL_ASSESSMENT.md).
+balanced-mesh assessment (`work/naca_balanced_mesh_diagnostics/te200_le100_wake250/flow_diagnostic/reports/FINAL_ASSESSMENT.md`).
 
 A separate 76000-cell restart changed only the default and velocity/turbulence
 gradient reconstruction from unlimited Gauss linear to unlimited leastSquares.
@@ -802,7 +1292,7 @@ by force and transport-variable blow-up. MPI reported SIGFPE at iteration 21018,
 after 17 complete force records and 14.73 seconds. The later exception location
 inside `pow4` does not identify the initiating gradient. All owned processes
 exited and all frozen inputs remained unchanged. This setting is rejected for
-production; see the [failure assessment](../work/naca_least_squares_diagnostic/reports/final_assessment.json).
+production; see the failure assessment.
 
 Two attempts to preserve the original LE80 surface discretization while
 increasing the outer leading-edge grading were rejected by the unchanged mesh
@@ -831,7 +1321,7 @@ the strongest short-period bin had fitted lift and moment excursions of only
 3.43e-6 and 1.68e-6. All complete steps remained finite, all solver ranks exited,
 and source, prepared-input and donor hashes remained unchanged. The cap and
 remaining drift prevent treating this diagnostic as a converged mesh study.
-See the [terminal assessment](../work/naca_balanced_mesh_diagnostics/te300_le150_wake375_radial140/flow_diagnostic/reports/final_assessment.json).
+See the terminal assessment (`work/naca_balanced_mesh_diagnostics/te300_le150_wake375_radial140/flow_diagnostic/reports/final_assessment.json`).
 
 The 154000-cell run and a separately reviewed original-mesh pressure-correction
 test remain diagnostic work in progress. The latter changes only
@@ -846,7 +1336,7 @@ seconds and failed the unchanged pressure, velocity and moment-stability
 criteria. Its pressure median and approximately 790-iteration force cycle
 matched the original control closely. The additional inner pressure solve
 therefore provides no evidence of useful damping of the outer nonlinear cycle.
-See the [result](../work/naca_nonorth2_diagnostic/diagnostic_result.json).
+See the result.
 
 The 154000-cell mapped test completed 10000 new iterations in 1508.0 seconds.
 It passed force-window, y+, mesh and final-export consistency checks but failed
@@ -859,7 +1349,7 @@ This evidence justifies one separately bounded continuation, not acceptance of
 the current result. The continuation will retain the exact same mesh, saved
 processor fields/flux, numerical operators and QC, without remapping. Its cap
 is another 10000 iterations or 1800 seconds within the original week deadline.
-The independent [decision and supporting trends](../work/naca_balanced_mesh_diagnostics/te200_le100_wake250_radial140/flow_diagnostic/reports/continuation_decision.json)
+The independent decision and supporting trends (`work/naca_balanced_mesh_diagnostics/te200_le100_wake250_radial140/flow_diagnostic/reports/continuation_decision.json`)
 are retained. Preparation is in progress at this timestamp; it has not launched.
 
 A separate 24-state protocol proposes cold-start numerical feasibility checks
@@ -869,8 +1359,8 @@ those estimates are not CFD labels or verified mission feasibility. One
 unreachable target remains an explicit boundary probe. The sparse design cannot
 validate the whole rectangular envelope, even if every case passes. Cases are
 prepared but execution is held while selecting the numerical recipe; see the
-[prospective protocol](../work/prospective_scope_qualification/protocol.json) and
-[prelaunch clarification](../work/prospective_scope_qualification/prelaunch_addendum.json).
+prospective protocol and
+prelaunch clarification.
 
 ## Refined continuation and domain repair, 2026-10-01 19:40 UTC
 
@@ -882,7 +1372,7 @@ matched the preceding uninterrupted solution. All original source/input hashes
 were verified and every owned solver exited. No NPZ was extracted or promoted.
 Local Cp/intermittency variation remains measurable, so this is acceptance
 under declared numerical tolerances, not pointwise stationarity or validation
-of the full recipe. See the [final assessment](../work/naca_balanced_mesh_diagnostics/te200_le100_wake250_radial140/continuation_diagnostic/reports/final_assessment.json).
+of the full recipe. See the final assessment (`work/naca_balanced_mesh_diagnostics/te200_le100_wake250_radial140/continuation_diagnostic/reports/final_assessment.json`).
 
 Mesh-only preparation of the candidate's eight formal studies found an enlarged-
 domain defect: 24 low-weight faces at the far leading/trailing block interface.
@@ -910,7 +1400,7 @@ the original direct medium-to-enlarged-domain tolerance.
 The new source archive contains 130 files and has SHA-256
 `8bc0683ca80638430a30933d024ce92d0d27d8cac27ca2e8c54d5b0a274cc0f1`.
 Only README.md, validation.py and test_validation.py differ from the previous
-freeze. The [release receipt](../work/uav_run_v4/release_receipt.json) records
+freeze. The release receipt records
 configuration hashes, the independent review and the inherited budget. The
 absolute deadline remains 2026-10-08 13:53:46 UTC, with 36 hours reserved for
 training. No budget extension was made.
@@ -920,7 +1410,7 @@ qualification are the next steps. Their outcomes must be reviewed before
 production CFD generation. Warm diagnostics remain ineligible for training.
 
 All nine freshly prepared V4 meshes subsequently passed the unchanged policy;
-the [preparation receipt](../work/uav_validation_v4/preparation_complete.json)
+the preparation receipt (`work/uav_validation_v4/preparation_complete.json`)
 confirms nine uniform initial states with no solver outputs. The separate V4
 qualification has seven fresh 154000-cell meshes and 24 prepared cold cases.
 Neither preparation is an accepted CFD result.
@@ -928,7 +1418,7 @@ Neither preparation is an accepted CFD result.
 The fresh campaign geometry/manifest reproduces all 1920 prior physical states,
 120 geometries and 96 groups. The five qualification groups and one associated
 augmentation remain exclusively in their original training split. A
-[prospective data-design decision](../work/uav_run_v4/data_design_decision.json),
+prospective data-design decision,
 written before qualification CFD, resolves their temporary reservation while
 excluding every qualification label. All 512 planned validation/test cases
 retain their original membership. No qualification case ID or physical state is
@@ -948,13 +1438,13 @@ studies (E387 coarse, medium and fine) all recorded solver time 1 with four MPI
 ranks. At launch the source freeze, all 298 stable input hashes, original
 deadline and cold-state checks passed. Forty inert supervisor checks cover
 process ownership, source changes, resource limits, stopping and final gate
-recomputation. The [parent review](../work/uav_run_v4/parent_review.json) and
-[live formal status](../work/uav_run_v4/formal_status.json) identify this run.
+recomputation. The parent review and
+live formal status identify this run.
 The supervisor launches neither the campaign nor model training.
 
 The prepared 24-case V4 qualification independently passed 27 artifact,
 engineering and data-separation checks; its 37 mocked runtime guard checks also
-pass. See the [independent review](../work/prospective_scope_qualification_v4/reviews/independent_geometry_review.json).
+pass. See the independent review.
 This is preparation evidence only. Actual qualification remains conditional on
 a completed formal pass with matching frozen inputs and no surviving formal
 processes. Main-campaign mesh screening is proceeding without flow solvers.
@@ -965,7 +1455,7 @@ Fresh screening passed **118/120** main-grid meshes. GOE276 DaimlerVII and
 Profil aile volante extrmit A-Z 2002 failed the unchanged 0.05 minimum face-weight
 limit. Both belong to the original training split, with 16 planned states each;
 no held-out membership was changed. All failed mesh artifacts and planned rows
-remain in [mesh_screening.json](../work/uav_campaign_v4/mesh_screening.json).
+were recorded in `work/uav_campaign_v4/mesh_screening.json`.
 These are mesh rejections, not aerodynamic-performance rejections.
 
 A separately reviewed relay was armed at 20:13:13 UTC. It waits for a matching
@@ -973,7 +1463,7 @@ final V4 formal pass and complete formal-process shutdown, then invokes the
 existing reviewed 24-case qualification once. It closes on a failed/stopped/stale
 formal state or changed inputs. Its 28 inert checks include cancellation during
 final verification, exact-once launch and cleanup of owned solver sessions.
-The [handoff status](../work/uav_qualification_handoff_v4/handoff_status.json)
+The handoff status
 currently records waiting; qualification has not started at this timestamp.
 No production CFD or campaign-model training has started.
 
@@ -993,14 +1483,14 @@ The explicit stop mode uses pinned process handles after verifying each saved
 PID, birth identity, executable and exact command. It requests termination of
 queued controllers first; the controllers clean up their own CFD/training
 sessions. It does not signal unrelated jobs. Eight inert checks and the
-[parent review](../work/uav_run_v4/stop_owned_run_parent_review.json) passed;
+parent review passed;
 no actual stop was requested during testing. A termination request is not a
 confirmation that asynchronous child cleanup has finished.
 
 ## Prospective campaign activation rule, 2026-10-01
 
 Before observing any qualification CFD, a separate
-[activation policy](../work/uav_campaign_activation_v4/activation_policy.json)
+activation policy
 was declared and independently reviewed. It requires all nine formal studies
 and all 24 qualification cases to pass unchanged checks, complete mesh
 screening within the existing rejection limit, verified provenance and splits,
@@ -1019,8 +1509,8 @@ the subsequent launch is recorded below.
 
 ## Conditional campaign and training controller launched, 2026-10-01 20:46 UTC
 
-The [independent implementation review](../work/uav_campaign_activation_v4/reviews/independent_cfd_review.json)
-and [parent review](../work/uav_campaign_activation_v4/parent_review.json) passed.
+The independent implementation review
+and parent review passed.
 All 51 work-local inert checks passed, including cancellation before launch,
 deadline enforcement, the actual nested training-execution receipt schema,
 separate training-session cleanup, unrelated-process exclusion, and verification
@@ -1028,8 +1518,7 @@ of committed checkpoints against the current dataset and held-out test metrics.
 Preserved real CFD extraction and small CPU training artifacts were used to
 check receipt schemas; no new scientific training result is implied.
 
-The controller started at 20:46:37 UTC, owner PID 269033, process birth identity
-23222075, under a sleep inhibitor. A post-launch read-only check verified its
+The controller started at 20:46:37 UTC, under a sleep inhibitor. A post-launch read-only check verified its
 exact command and live identity, alongside the formal supervisor and qualification
 relay. It is waiting for formal validation. Production CFD and training remain
 unstarted. The frozen controller manifest hash is
@@ -1043,7 +1532,7 @@ minimum-data checks still control whether training may begin. Completion
 requires actual `best.pt`, `last.pt` and completed held-out `test_metrics.json`,
 with matching dataset, normalization and checkpoint provenance.
 
-The week ends at **2026-10-08 13:53:46 UTC / 17:53:46 Yerevan**; CFD ends by
+The week ends at **2026-10-08 13:53:46 UTC**; CFD ends by
 October 7 at 01:53:46 UTC, preserving 36 hours for training. A busy GPU is waited
 on for at most one hour before the configured four-thread CPU fallback.
 Stopping retains existing atomic epoch checkpoints; the trainer does not save

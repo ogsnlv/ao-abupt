@@ -4,14 +4,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from aerofoam_upt.extract import (
+from ao_abupt.cst import CSTParameters, coordinates_from_cst, surfaces_from_cst
+from ao_abupt.dataset import surface_layout
+from ao_abupt.extract import (
+    _body_normals_from_cst,
     _integrate_surface,
     _require_finite,
     _surface_geometry,
     extract_case,
 )
-from aerofoam_upt.physics import solver_family_metadata
-from aerofoam_upt.vtk_legacy import VTKMesh, find_legacy_vtk_pair
+from ao_abupt.physics import solver_family_metadata
+from ao_abupt.vtk_legacy import VTKMesh, find_legacy_vtk_pair
 
 
 def _write_metadata(path: Path, time: int):
@@ -89,8 +92,38 @@ def test_extraction_rejects_missing_or_mismatched_turbulence_model(
     (tmp_path / "constant").mkdir()
     (tmp_path / "constant/turbulenceProperties").write_text(
         f"// RASModel ignoredComment;\nRAS {{ RASModel {actual_model}; }}\n")
-    monkeypatch.setattr("aerofoam_upt.extract.evaluate_case", lambda *_: pytest.fail("reject before QC/field access"))
+    monkeypatch.setattr("ao_abupt.extract.evaluate_case", lambda *_: pytest.fail("reject before QC/field access"))
     cfg = {"solver": {"family": "incompressible_steady_rans", "turbulence_model": "kOmegaSSTLM"}}
     with pytest.raises(ValueError, match="turbulence_model"):
         extract_case(tmp_path, tmp_path / "output.npz", cfg, allow_failed_qc=allow_failed_qc)
     assert not (tmp_path / "output.npz").exists()
+
+
+def test_surface_side_uses_meshed_edges_and_order_is_independent_of_vtk():
+    params = CSTParameters(np.full(8, .06), np.full(8, -.17), leading_edge_weight=.67)
+    contour = coordinates_from_cst(params, 241)
+    # Several mesh faces along each straight segment share one nearest contour
+    # point. At the lower nose the exact CST camber would give the wrong side.
+    upper_edge, lower_edge = contour[239], contour[241]
+    points = np.array([.4 * upper_edge, .2 * upper_edge, .08 * upper_edge,
+                       .075 * lower_edge, .15 * lower_edge, .35 * lower_edge])
+    lower, upper = surfaces_from_cst(params, points[:, 0])
+    assert points[3, 1] > (lower[3] + upper[3]) * .5
+    expected = np.array([True] * 3 + [False] * 3)
+    for permutation in (np.arange(6), np.arange(5, -1, -1), np.array([4, 2, 0, 5, 1, 3])):
+        xy = points[permutation]
+        flags, order = surface_layout(contour, xy)
+        assert np.array_equal(flags, expected[permutation])
+        assert np.array_equal(xy[order], points)
+        normals = _body_normals_from_cst(xy, params, flags)
+        assert np.array_equal(normals[order, 1] > 0, expected)
+
+
+def test_surface_layout_follows_each_branch_when_both_have_positive_z():
+    contour = np.array([[1., 0.], [.5, .1], [0., 0.], [.5, .04], [1., 0.]])
+    xy = np.array([[.9, .008], [.95, .01], [.75, .05], [.85, .012]])
+    upper, order = surface_layout(contour, xy)
+    assert upper.tolist() == [False, True, True, False]
+    assert order.tolist() == [1, 2, 3, 0]
+    with pytest.raises(ValueError, match="both upper and lower"):
+        surface_layout(contour, xy[upper])

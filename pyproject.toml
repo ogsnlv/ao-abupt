@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aerofoam-upt"
+name = "ao-abupt"
 version = "0.1.0"
-description = "Configurable OpenFOAM v2512 workflow for 2D airfoil CFD data generation and AB-UPT dataset packaging"
+description = "Airfoil design research with OpenFOAM v2512, conditioned AB-UPT and target-lift optimization"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "GPL-3.0-or-later"}
+license = "GPL-3.0-or-later AND LicenseRef-ENPL"
+license-files = ["LICENSE", "NOTICE", "ab_upt/_vendor/LICENSE", "ab_upt/_vendor/Notice", "ab_upt/MODEL_CHANGES.md"]
 authors = [{name = "CSIE Aero Optim workflow"}]
 dependencies = [
   "numpy>=1.24",
@@ -18,15 +19,22 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-train = ["torch>=2.6", "einops>=0.7", "torch-geometric>=2.6"]
+train = [
+  "torch==2.6.0",
+  "einops>=0.7",
+  "torch-geometric==2.6.1",
+  "torch-cluster==1.6.3",
+  "torch-scatter==2.1.2",
+]
 dev = ["pytest>=7.4", "ruff>=0.4"]
 
 [tool.setuptools]
-packages = ["aerofoam_upt", "ab_upt", "ab_upt._vendor", "ab_upt._vendor.modules", "ab_upt._vendor.modules.attention", "ab_upt._vendor.modules.blocks"]
-package-dir = {aerofoam_upt = "src/aerofoam_upt", ab_upt = "ab_upt"}
+packages = ["ao_abupt", "ab_upt", "ab_upt._vendor", "ab_upt._vendor.modules", "ab_upt._vendor.modules.attention", "ab_upt._vendor.modules.blocks"]
+package-dir = {ao_abupt = "src/ao_abupt", ab_upt = "ab_upt"}
 
 [tool.setuptools.package-data]
 "ab_upt._vendor" = ["LICENSE", "Notice", "PROVENANCE.json"]
+"ab_upt" = ["MODEL_CHANGES.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -34,3 +42,4 @@ addopts = "-q"
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["ab_upt/_vendor", "work", ".tools", ".venv*"]

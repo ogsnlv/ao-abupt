@@ -1,6 +1,8 @@
-# Changes from the supplied `model.py`
+# Changes from the upstream AB-UPT model
 
-The included `model_2d_conditioned.py` makes four targeted changes:
+The [conditioned model](model_2d_conditioned.py) adapts
+[Emmi AI's model](https://github.com/Emmi-AI/anchored-branched-universal-physics-transformers/blob/2211068fd58600c52ed38de692f020e2d2b7c987/src/model.py)
+for this workflow. Its four main changes are listed below.
 
 1. The geometry, surface, and volume coordinates are two-dimensional `(x/c, z/c)`.
 2. Surface output is `[Cp, Ctau_x, Ctau_z]`; volume output is
@@ -16,10 +18,11 @@ low-dimensional without discarding AB-UPT's geometry branch.
 
 The original AB-UPT attention, pooling, block and position-embedding modules are
 vendored in `_vendor/modules` from Emmi AI commit
-`2211068fd58600c52ed38de692f020e2d2b7c987`. Only their import namespace was changed;
-`_vendor/PROVENANCE.json` records hashes of every original source file. The source
-is subject to the included Emmi AI Non-Production License and attribution Notice,
-not the workflow's GPL license.
+`2211068fd58600c52ed38de692f020e2d2b7c987`. Only their import namespace was changed.
+[Provenance](_vendor/PROVENANCE.json) records hashes of every original source file.
+The [Emmi AI Non-Production License](_vendor/LICENSE) and [Notice](_vendor/Notice)
+apply to the upstream model code. See section 3 of that license for restrictions
+on derivatives and model outputs.
 
 The adaptation also disables the upstream positive-coordinate assertion because
 signed chord coordinates include the lower surface and upstream farfield. The
@@ -78,11 +81,12 @@ used by the CFD dataset. Its `surface_segments()` method also returns differenti
 midpoints, body-outward normals, and `ds/c`, allowing gradients from integrated
 Cl/Cd objectives to propagate to the CST coefficients.
 
-## Optimization example
+## Mission optimization and controls
 
-`optimization_example.py` evaluates a discrete Re/Ma/alpha envelope, integrates
-predicted surface fields into Cl and Cd, and propagates gradients to the CST
-vector. It clips the design to the CST range observed in the training split and
-keeps the trailing edge sharp. The included geometric penalties are illustrative;
-a production design requires application-specific thickness, curvature, and
-structural constraints.
+[The experiment guide](../docs/EXPERIMENTS.md) describes the coefficient
+control, loss ablations, seed and geometry uncertainty summaries, mission search
+and independent CFD checks. The CLI in `optimization_example.py` now solves
+incidence for target lift and integrates Cl, Cd and quarter-chord Cm. The
+`optimize_cst` function remains available for fixed-incidence L/D comparisons.
+Both searches enforce geometry limits and score the returned design. Dataset
+schema v3 is described in [DATA_SCHEMA.md](../docs/DATA_SCHEMA.md).

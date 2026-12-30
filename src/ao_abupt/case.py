@@ -6,7 +6,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-
 from .physics import FLOW_CONVENTION, solver_family_metadata
 
 HEADER = r'''/*--------------------------------*- C++ -*----------------------------------*\

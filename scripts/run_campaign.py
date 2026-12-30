@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 
-from aerofoam_upt.campaign import run_campaign
+from ao_abupt.campaign import run_campaign
 
 
 def main():

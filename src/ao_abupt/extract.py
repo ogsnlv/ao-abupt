@@ -9,7 +9,9 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .cst import CSTParameters, surfaces_from_cst
+from .cst import CSTParameters, coordinates_from_cst, surfaces_from_cst
+from .dataset import IDENTITY_COLUMNS, physical_condition, surface_layout, verify_sample_identity
+from .geometry_catalog import geometry_digest
 from .physics import FLOW_CONVENTION, solver_family_metadata
 from .qc import evaluate_case, parse_force_coefficients
 from .vtk_legacy import VTKMesh, find_legacy_vtk_pair, legacy_vtk_time, read_legacy_vtk
@@ -58,16 +60,14 @@ def _surface_geometry(mesh: VTKMesh) -> tuple[np.ndarray, np.ndarray, np.ndarray
 def _body_normals_from_cst(
     xy: np.ndarray,
     params: CSTParameters,
-) -> tuple[np.ndarray, np.ndarray]:
+    is_upper: np.ndarray,
+) -> np.ndarray:
     x = np.clip(xy[:, 0], 0.0, 1.0)
     eps = 1e-5
     xm = np.clip(x - eps, 0.0, 1.0)
     xp = np.clip(x + eps, 0.0, 1.0)
-    lower, upper = surfaces_from_cst(params, x)
     lower_m, upper_m = surfaces_from_cst(params, xm)
     lower_p, upper_p = surfaces_from_cst(params, xp)
-    camber = 0.5 * (lower + upper)
-    is_upper = xy[:, 1] >= camber
     dy_upper = (upper_p - upper_m) / np.maximum(xp - xm, 1e-12)
     dy_lower = (lower_p - lower_m) / np.maximum(xp - xm, 1e-12)
 
@@ -75,7 +75,7 @@ def _body_normals_from_cst(
     normals[is_upper] = np.column_stack([-dy_upper[is_upper], np.ones(np.sum(is_upper))])
     normals[~is_upper] = np.column_stack([dy_lower[~is_upper], -np.ones(np.sum(~is_upper))])
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
-    return normals, is_upper
+    return normals
 
 
 def _integrate_surface(
@@ -178,6 +178,14 @@ def extract_case(
         geometry_xy = geometry_npz["contour"].astype(np.float64)
         cst_vector = geometry_npz["cst_vector"].astype(np.float64)
     cst = CSTParameters.from_mapping(airfoil_meta["cst"])
+    digest = geometry_digest(geometry_xy)
+    if (digest != case.get("geometry_sha256") or digest != airfoil_meta.get("geometry_sha256")
+            or case["airfoil_id"] != airfoil_meta["airfoil_id"]
+            or not np.array_equal(cst_vector, cst.vector())
+            or digest != geometry_digest(coordinates_from_cst(cst, n_points_per_side=(len(geometry_xy) + 1) // 2))):
+        raise ValueError("Case, prepared geometry and CST representation disagree")
+    if qc_report["passed"] and qc_report.get("mesh_quality", {}).get("geometry_sha256") != digest:
+        raise ValueError("Case mesh does not match the prepared geometry")
 
     internal_path, surface_path = find_legacy_vtk_pair(case_dir)
     volume_mesh = read_legacy_vtk(internal_path)
@@ -242,8 +250,10 @@ def extract_case(
     # negative. This physical sign is fixed, never fitted to force coefficients.
     surface_ctau = -tau_surface[:, [0, 2]] / stress_scale
     surface_normals = face_normals[:, [0, 2]]
-    reference_normals, is_upper = _body_normals_from_cst(surface_xy, cst)
-    if np.any(np.sum(surface_normals * reference_normals, axis=1) <= 0):
+    is_upper, order = surface_layout(geometry_xy, surface_xy)
+    reference_normals = _body_normals_from_cst(surface_xy, cst, is_upper)
+    if (np.any(np.sum(surface_normals * reference_normals, axis=1) <= 0)
+            or not np.all(np.where(is_upper, 1, -1) * surface_normals[:, 1] > 0)):
         raise ValueError("VTK wall face orientation disagrees with body-outward normals")
     if not np.allclose(np.linalg.norm(surface_normals, axis=1), 1.0, atol=1e-7):
         raise ValueError("Surface normals are not planar in the x-z plane")
@@ -258,11 +268,7 @@ def extract_case(
     if np.min(y_plus) < 0 or np.max(y_plus) > yplus_limit:
         raise ValueError(f"Surface yPlus lies outside [0, {yplus_limit}]")
 
-    # Sort by the nearest canonical geometry point. This produces deterministic
-    # TE-upper -> LE -> TE-lower ordering without relying on VTK cell ordering.
-    geometry_tree = cKDTree(geometry_xy)
-    _, contour_index = geometry_tree.query(surface_xy, k=1)
-    order = np.argsort(contour_index, kind="stable")
+    # Apply the same contour permutation to all face fields before integration.
     surface_xy = surface_xy[order]
     surface_ds_over_c = surface_ds_over_c[order]
     surface_cp = surface_cp[order]
@@ -321,13 +327,16 @@ def extract_case(
     with temporary_path.open("wb") as stream:
         np.savez_compressed(
             stream,
+            **{key: np.array(case[key]) for key in IDENTITY_COLUMNS},
+            physical_condition=physical_condition(case),
             flow_convention=np.array(FLOW_CONVENTION),
             solver_family=np.array(fidelity["solver_family"]),
             turbulence_model=np.array(fidelity["turbulence_model"]),
             pressure_convention=np.array(fidelity["pressure_convention"]),
             wall_shear_convention=np.array(fidelity["wall_shear_convention"]),
             qc_passed=np.array(bool(qc_report["passed"])),
-            geometry_xy=geometry_xy.astype(np.float32),
+            # Preserve canonical precision for the preparation/mesh digest.
+            geometry_xy=geometry_xy,
             cst_vector=cst_vector.astype(np.float32),
             condition=condition.astype(np.float32),
             surface_xy=surface_xy.astype(np.float32),
@@ -347,6 +356,8 @@ def extract_case(
     # Validate the serialized float32 representation, including overflow during
     # conversion, before publishing a sample or recording its integrity hash.
     with np.load(temporary_path, allow_pickle=False) as sample:
+        verify_sample_identity(sample, dict(case, cl=target_cl, cd=target_cd, cm=target_cm),
+                               check_qc=not allow_failed_qc)
         for name in sample.files:
             values = sample[name]
             if np.issubdtype(values.dtype, np.number):
@@ -363,8 +374,7 @@ def extract_case(
 
     report = {
         **fidelity,
-        "case_id": case["case_id"],
-        "airfoil_id": case["airfoil_id"],
+        **{key: case[key] for key in IDENTITY_COLUMNS},
         "result_path": str(result_path.resolve()),
         "result_sha256": result_sha256,
         "internal_vtk": str(internal_path.resolve()),

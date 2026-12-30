@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
-from aerofoam_upt.vtk_legacy import read_legacy_vtk
+from ao_abupt.vtk_legacy import read_legacy_vtk
 
 
 def test_read_ascii_legacy_vtk(tmp_path: Path):

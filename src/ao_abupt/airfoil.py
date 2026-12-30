@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -167,7 +168,7 @@ def _surface_arrays_from_sections(sections: list[np.ndarray]) -> tuple[np.ndarra
     bins = np.linspace(0.0, 1.0, 101)
     upper_pts: list[list[float]] = []
     lower_pts: list[list[float]] = []
-    for left, right in zip(bins[:-1], bins[1:]):
+    for left, right in pairwise(bins):
         mask = (sorted_points[:, 0] >= left) & (sorted_points[:, 0] <= right)
         local = sorted_points[mask]
         if len(local) == 0:

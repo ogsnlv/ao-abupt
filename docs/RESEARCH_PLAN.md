@@ -2,9 +2,11 @@
 
 Planning snapshot: 2026-10-01, with the reference-envelope update of 2026-10-08.
 This document proposes experiments and claims to test; it reports no surrogate
-accuracy or design improvement. Historical V2/V4 gates failed, the current
-1 m-envelope validation is pending, and training on an accepted campaign dataset
-has not been demonstrated. [TEST_REPORT.md](TEST_REPORT.md) records the evidence.
+accuracy or design improvement. The 178,080-cell mesh family passed all eight
+formal validation cases under v2. All 24 follow-up cases reached the former
+one-hour production limit on the test host. Version 3 removes that timeout.
+Throughput within the shared budget remains unverified. The
+[verification report](TEST_REPORT.md#campaign-status) records the evidence.
 
 ## Position relative to existing work
 
@@ -35,8 +37,9 @@ without fitting either reference row or mapping Ncrit to RANS Tu. A single
 six-case vectorized call took 6.82 ms, excluding imports; this is not a repeated
 throughput benchmark. These two points do not establish broad accuracy, but
 they rule out assuming that an expensive field-learning pipeline automatically
-improves coefficient prediction. See the
-[baseline report and provenance](../work/uav_validation_v2/reports/neuralfoil_baseline/baseline_report.json).
+improves coefficient prediction. The December reproduction
+records the predictions, input geometry and package versions. The historical
+timing comes from the earlier V2 experiment.
 
 ## Hypothesis and mission objective
 
@@ -54,11 +57,11 @@ each candidate, rather than rewarding a shape for changing lift at fixed alpha.
 For fixed chord, atmosphere and mission speeds, define the profile-energy proxy
 per unit span:
 
-\[
+$$
 J(g)=\sum_k \Delta t_k\,q_k V_k c\,
 \max_{Tu\in\mathcal T} C_D(g,Re_k,\alpha_{k,Tu},Tu),\qquad
 C_L(g,Re_k,\alpha_{k,Tu},Tu)=C_{L,k}^{*}.
-\]
+$$
 
 Here `q = rho V²/2`, and target section lift is supplied by the aircraft loading
 model. A concrete proposed physical UAV pilot uses a 0.30 m chord, sea-level atmosphere and
@@ -100,8 +103,12 @@ and a **1 m reference CFD chord** at `101325 Pa` and `288.15 K`.
 Speed is derived as approximately `2.19–21.91 m/s`, with passive Mach metadata
 `0.00644–0.06439` (guard interval `[0.005, 0.08]`). The turbulence length scale
 remains `0.01c`, now `0.01 m`. The campaign and validation use new roots
-`work/uav_campaign_c1m` and `work/uav_validation_c1m`; their training dataset and
-CFD validation are pending. Validation mesh sizing follows the new maximum Re,
+`work/uav_campaign_c1m_178k_w20_v3` and `work/uav_validation_c1m_178k_w20_v3`. Earlier studies
+failed at positive incidence or reached a solver time limit. The latest
+adjustment redistributes the wake cells to narrow the first wake interval.
+The current mesh study keeps 140 wall-normal layers on the coarse and medium
+grids and increases all counts by a factor of 1.4 on the fine grid.
+Validation mesh sizing follows the new maximum Re,
 while the experimental benchmark chord and test conditions remain unchanged.
 
 The historical V4 envelope and numerical settings remain in
@@ -109,7 +116,7 @@ The historical V4 envelope and numerical settings remain in
 labels. Solver family, turbulence model, units and numerical settings must be
 frozen with the CFD gate; diagnostic model comparisons do not authorize changing
 dataset fidelity. The operational path and scoped provenance rules are in
-[README.md](../README.md).
+[running guide](RUNNING.md).
 
 There are 120 prepared geometries in 96 parent/near-duplicate groups and 1,920
 planned cases, not 1,920 accepted labels. Keep every parent and its augmentations
@@ -123,8 +130,10 @@ Use nested training budgets of 25%, 50% and 100% of the accepted training pool,
 with fixed validation/test sets and family-balanced subsampling. Report actual
 accepted geometry/condition counts, attempted solves, failures and CPU-hours at
 each budget. Failed cases are missing coverage, never zero labels. The configured
-100-case/three-groups-per-split floor permits a training pilot; it is not a
-publication sample-size justification.
+pilot floor is 400 accepted cases and six groups per split. Training requires
+at least 76 of 84 joint bins, plus at least four operating conditions on one
+shape in each of 48 training, eight validation and six test groups. These
+engineering choices still require a separate publication sample-size analysis.
 
 Report joint Re/incidence/Tu coverage as well as marginal ranges. A read-only
 audit of the planned manifest shows why: removing its 64 low-Re/high-incidence

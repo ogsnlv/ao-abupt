@@ -6,13 +6,13 @@ import pandas as pd
 import pytest
 import yaml
 
-from aerofoam_upt.airfoil import prepare_airfoil, write_dat
-from aerofoam_upt.config import load_config, read_config
-from aerofoam_upt.cst import coordinates_from_cst
-from aerofoam_upt.doe import generate_manifest
-from aerofoam_upt.geometry_catalog import geometry_groups, sha256_file
-from aerofoam_upt.naca import naca4_coordinates
-from aerofoam_upt.prepare import prepare_airfoils
+from ao_abupt.airfoil import prepare_airfoil, write_dat
+from ao_abupt.config import load_config, read_config
+from ao_abupt.cst import coordinates_from_cst
+from ao_abupt.doe import generate_manifest
+from ao_abupt.geometry_catalog import geometry_groups, sha256_file
+from ao_abupt.naca import naca4_coordinates
+from ao_abupt.prepare import prepare_airfoils
 
 
 @pytest.fixture
@@ -101,6 +101,24 @@ def test_augmentation_is_seeded_and_parent_groups_do_not_leak(catalog_config):
         generate_manifest(catalog_config)
 
 
+def test_file_family_holdout_keeps_augmented_relatives_together(catalog_config):
+    options = catalog_config["airfoils"]
+    raw = Path(options["input_dir"])
+    raw.mkdir()
+    options["family_groups"] = {"first.dat": "001", "second.dat": "001"}
+    options["augmentation"] = {"count_per_parent": 1, "fraction_of_parents": 1, "weight_sigma": .005}
+    for name, code in zip(options["family_groups"], ("0015", "4415"), strict=True):
+        write_dat(raw / name, "NACA" + code, naca4_coordinates(code))
+    prepare_airfoils(catalog_config)
+    cases = pd.read_csv(generate_manifest(catalog_config), dtype={"family_group": str})
+    family = cases[cases.family_group == "001"]
+    assert family.airfoil_id.nunique() == 4
+    assert family.geometry_group.nunique() == family.split.nunique() == 1
+    options["family_groups"]["absent.dat"] = "001"
+    with pytest.raises(ValueError, match="known coordinate files"):
+        prepare_airfoils(catalog_config)
+
+
 def test_fixed_atmosphere_reynolds_mach_coupling(catalog_config):
     sampling = catalog_config["sampling"]
     sampling["reynolds"] = [2e5, 1e6]
@@ -116,3 +134,34 @@ def test_fixed_atmosphere_reynolds_mach_coupling(catalog_config):
     sampling["mach"] = [0.1, 0.16]
     with pytest.raises(ValueError, match="full Re interval"):
         generate_manifest(catalog_config)
+
+
+def test_one_bad_pinned_source_stops_the_entire_design(tmp_path, catalog_config):
+    source = Path(catalog_config["airfoils"]["input_dir"])
+    source.mkdir()
+    entries = []
+    for code in ("0012", "2412"):
+        path = source / f"{code}.dat"
+        write_dat(path, code, naca4_coordinates(code))
+        entries.append({"source_file": path.name, "source_sha256": sha256_file(path)})
+    manifest = source / "import_manifest.json"
+    manifest.write_text(json.dumps({"source": {"kind": "fixture"}, "selected": entries}))
+    catalog_config["airfoils"].update(naca_codes=[], expected_pinned_sources=2,
+                                      import_manifest_sha256=sha256_file(manifest))
+    with path.open("a") as stream:
+        stream.write("\n")
+    with pytest.raises(RuntimeError, match="hash differs"):
+        prepare_airfoils(catalog_config)
+    assert not (Path(catalog_config["project"]["root"]) / "manifests/airfoils.csv").exists()
+    manifest.write_text(manifest.read_text() + "\n")
+    with pytest.raises(ValueError, match="manifest hash differs"):
+        prepare_airfoils(catalog_config)
+    manifest.unlink()
+    with pytest.raises(FileNotFoundError, match="Required pinned"):
+        prepare_airfoils(catalog_config)
+
+
+def test_expected_catalog_size_is_enforced(catalog_config):
+    catalog_config["airfoils"]["expected_geometries"] = 4
+    with pytest.raises(RuntimeError, match="Expected 4 geometries"):
+        prepare_airfoils(catalog_config)

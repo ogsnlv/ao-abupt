@@ -23,11 +23,19 @@ import pandas as pd
 import yaml
 
 from .case import render_case
-from .config import config_sha256, ensure_project_dirs, load_config
+from .config import (
+    ConfigError,
+    config_sha256,
+    ensure_project_dirs,
+    load_config,
+    project_paths,
+    solver_case_timeout,
+)
+from .dataset import verify_file
 from .doe import _case_id
 from .extract import extract_case
 from .geometry_catalog import sha256_file
-from .mesh import build_meshes
+from .mesh import MAX_ASPECT_RATIO, _mesh_files, build_meshes
 from .physics import (
     FLOW_CONVENTION,
     first_cell_height_for_y_plus,
@@ -51,7 +59,7 @@ LIMITATIONS = [
 ]
 CELL_KEYS = (
     "surface_cells_upper_le", "surface_cells_upper_te", "surface_cells_lower_le",
-    "surface_cells_lower_te", "wake_cells", "upstream_cells", "radial_cells",
+    "surface_cells_lower_te", "wake_cells", "radial_cells",
 )
 DOMAIN_FACTORS = {"upstream": 1.4, "normal": 1.4, "downstream": 55.0 / 40.0}
 
@@ -161,12 +169,14 @@ def _extend_geometric_grid(length: float, new_length: float, count: int,
 def _validation_settings(base: dict) -> dict:
     section = base.get("validation", {})
     if not isinstance(section, dict):
-        raise ValueError("validation must be a mapping")
+        raise ConfigError("validation must be a mapping")
     solver = base["solver"]
-    default_timeout = _positive_number(solver.get("case_timeout_seconds", 3600),
-                                       "solver.case_timeout_seconds")
-    timeout = _positive_number(section.get("case_timeout_seconds", min(3600, default_timeout)),
+    case_timeout = solver_case_timeout(solver)
+    default_timeout = 3600 if case_timeout is None else min(3600, case_timeout)
+    timeout = _positive_number(section.get("case_timeout_seconds", default_timeout),
                                "validation.case_timeout_seconds")
+    refined_timeout = _positive_number(section.get("refined_case_timeout_seconds", timeout),
+                                       "validation.refined_case_timeout_seconds")
     iterations = _positive_number(section.get("max_iterations", solver["max_iterations"]),
                                   "validation.max_iterations", integer=True)
     mesh = base["mesh"]
@@ -185,6 +195,12 @@ def _validation_settings(base: dict) -> dict:
     counts = {key: _positive_number(mesh[key], f"mesh.{key}", integer=True) for key in CELL_KEYS}
     if any(value < 4 for value in counts.values()):
         raise ValueError("Mesh cell counts must be at least 4")
+    coarse_floor = None
+    if "coarse_min_radial_cells" in section:
+        coarse_floor = _positive_number(section["coarse_min_radial_cells"],
+                                        "validation.coarse_min_radial_cells", integer=True)
+        if not 4 <= coarse_floor <= counts["radial_cells"]:
+            raise ValueError("validation.coarse_min_radial_cells must be between 4 and mesh.radial_cells")
     domain_le_cells = None
     if "domain_surface_le_cells" in section:
         domain_le_cells = _positive_number(section["domain_surface_le_cells"],
@@ -219,7 +235,9 @@ def _validation_settings(base: dict) -> dict:
     wake = _extend_geometric_grid(wake_length, (enlarged["domain_downstream_chords"] - 1) * chord,
                                   counts["wake_cells"], wake_growth, wake_first)
     return {"case_timeout_seconds": timeout, "max_iterations": iterations,
+            "refined_case_timeout_seconds": refined_timeout,
             "first_cell_sizing_reynolds": sizing_reynolds,
+            "coarse_min_radial_cells": coarse_floor,
             "domain_surface_le_cells": domain_le_cells,
             "domain_enlargement": {
                 "method": "nearest continuous geometric-series count; solve grading for baseline first interval",
@@ -234,6 +252,23 @@ def _validation_settings(base: dict) -> dict:
             }}
 
 
+def _scaled_counts(mesh: dict, study: dict, settings: dict) -> tuple[dict, dict | None]:
+    """Keep the wall-normal floor explicit in the plan and the affected study."""
+    factor = study["resolution_factor"]
+    counts = {key: max(4, round(int(mesh[key]) * factor)) for key in CELL_KEYS}
+    floor = settings["coarse_min_radial_cells"]
+    if study["name"] != "e387_coarse" or floor is None:
+        return counts, None
+    nominal = counts["radial_cells"]
+    counts["radial_cells"] = max(floor, nominal)
+    return counts, {
+        "study": study["name"], "nominal_factor": factor, "coarse_min_radial_cells": floor,
+        "nominal_radial_cells": nominal, "effective_counts": dict(counts),
+        "anisotropic": counts["radial_cells"] != nominal,
+        "limitation": "When the radial floor binds, a single grid refinement ratio does not apply.",
+    }
+
+
 def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
     settings = _validation_settings(base)
     if "surface_le_cells" in study and study["surface_le_cells"] != settings["domain_surface_le_cells"]:
@@ -245,13 +280,15 @@ def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
     config["airfoils"].update(input_dir=str(inputs),
                                naca_codes=["0012"] if study["geometry"] == "naca0012" else [],
                                include_glob="none/*.dat" if study["geometry"] == "naca0012" else "e387.dat")
-    config["airfoils"].pop("augmentation", None)
+    for key in ("augmentation", "expected_pinned_sources", "import_manifest_sha256", "family_groups"):
+        config["airfoils"].pop(key, None)
+    config["airfoils"]["expected_geometries"] = 1
     # Inherit real campaign bounds used for worst-Re mesh sizing. The
     # prescribed case is constructed directly, without a fictitious DOE range.
     config["sampling"]["thermodynamic_state"].update(
         chord_m=0.3048, temperature_K=288.15, pressure_Pa=101325.0)
-    for key in CELL_KEYS:
-        config["mesh"][key] = max(4, round(int(base["mesh"][key]) * study["resolution_factor"]))
+    counts, policy = _scaled_counts(base["mesh"], study, settings)
+    config["mesh"].update(counts)
     paired_domain = settings["domain_surface_le_cells"] is not None and study["name"] in {
         "e387_domain_baseline", "e387_domain"}
     if paired_domain:
@@ -264,12 +301,15 @@ def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
                                wake_cells=matching["wake"]["enlarged_cells"],
                                wake_grading=matching["wake"]["enlarged_overall_grading"])
     # Runtime changes never alter QoI or residual acceptance thresholds.
-    config["solver"]["case_timeout_seconds"] = settings["case_timeout_seconds"]
+    timeout_key = "refined_case_timeout_seconds" if study["resolution_factor"] > 1 else "case_timeout_seconds"
+    config["solver"]["case_timeout_seconds"] = settings[timeout_key]
     config["solver"]["max_iterations"] = settings["max_iterations"]
     config.setdefault("validation", {})["study_metadata"] = {
-        "effective_caps": {key: settings[key] for key in ("case_timeout_seconds", "max_iterations")},
+        "effective_caps": {key: config["solver"][key] for key in ("case_timeout_seconds", "max_iterations")},
         "domain_enlargement": settings["domain_enlargement"] if study["enlarged_domain"] else None,
     }
+    if policy is not None:
+        config["validation"]["study_metadata"]["grid_refinement_policy"] = policy
     if paired_domain:
         config["validation"]["study_metadata"]["matched_domain_pair"] = {
             "baseline": "e387_domain_baseline", "enlarged": "e387_domain",
@@ -280,6 +320,27 @@ def study_config(base: dict, root: Path, study: dict, inputs: Path) -> dict:
     config["solver"]["purge_write"] = 0  # Retain every validation field snapshot.
     config["postprocess"]["store_raw_openfoam_case"] = True
     return config
+
+
+def validation_mesh_estimates(base: dict) -> dict[str, float]:
+    """Estimate the widest wake cell relative to the wall spacing for each study."""
+    settings = _validation_settings(base)
+    estimates = {}
+    for study in prescribed_studies(settings["domain_surface_le_cells"]):
+        config = study_config(base, Path("."), study, Path("."))
+        mesh = config["mesh"]
+        chord = config["sampling"]["thermodynamic_state"]["chord_m"]
+        length = (float(mesh["domain_downstream_chords"]) - 1) * chord
+        count = mesh["wake_cells"]
+        grading = float(mesh["wake_grading"])
+        first = length * math.exp(-_log_series(math.log(grading) / (count - 1), count))
+        height = settings["domain_enlargement"]["radial"]["target_first_cell_height_m"]
+        estimates[study["name"]] = first * max(1., grading) / height
+    bad = [f"{name} ({value:.0f})" for name, value in estimates.items()
+           if not math.isfinite(value) or value > MAX_ASPECT_RATIO]
+    if bad:
+        raise ValueError(f"Estimated wake aspect ratio exceeds {MAX_ASPECT_RATIO}: " + ", ".join(bad))
+    return estimates
 
 
 def prescribed_row(config: dict, study: dict, metadata: dict, airfoil_dir: Path) -> dict:
@@ -300,6 +361,7 @@ def prescribed_row(config: dict, study: dict, metadata: dict, airfoil_dir: Path)
     ).as_dict()
     row = {"case_id": _case_id(metadata["airfoil_id"], state),
            "airfoil_id": metadata["airfoil_id"], "airfoil_name": metadata["name"],
+           "geometry_sha256": metadata["geometry_sha256"], "geometry_group": metadata["airfoil_id"],
            "airfoil_dir": str(airfoil_dir), "split": "validation_study",
            "condition_index": 0, "status": "case_created", "study": study["name"]}
     for key, value in state.items():
@@ -331,15 +393,13 @@ def _reference_inputs(directory: Path) -> tuple[dict, dict]:
     return reference, hashes
 
 
-def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict, list[dict]]:
-    """Save the predeclared plan and render cases, without executing OpenFOAM."""
-    config_path, root = Path(config_path).resolve(), Path(root).resolve()
-    base = load_config(config_path)
+REFERENCE_DIRECTORY = Path(__file__).resolve().parents[2] / "data/reference/uiuc_e387_vol4"
+
+
+def _validation_plan(config_path: Path, base: dict) -> dict:
     settings = _validation_settings(base)
     studies = prescribed_studies(settings["domain_surface_le_cells"])
-    project = Path(__file__).resolve().parents[2]
-    reference_directory = project / "data/reference/uiuc_e387_vol4"
-    reference, reference_hashes = _reference_inputs(reference_directory)
+    reference, reference_hashes = _reference_inputs(REFERENCE_DIRECTORY)
     from .campaign import SOURCE_IDENTITY_SCHEMA_VERSION, _cfd_source_hashes
     sources = _cfd_source_hashes()
     criteria = {"medium_fine_absolute": MESH_TOLERANCES, "domain_absolute": MESH_TOLERANCES,
@@ -354,6 +414,8 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
                 "studies": studies, "criteria": criteria,
                 "effective_validation_caps": {key: settings[key] for key in ("case_timeout_seconds", "max_iterations")},
                 "domain_enlargement": settings["domain_enlargement"]}
+    if settings["refined_case_timeout_seconds"] != settings["case_timeout_seconds"]:
+        identity["effective_validation_caps"]["refined_case_timeout_seconds"] = settings["refined_case_timeout_seconds"]
     if settings["domain_surface_le_cells"] is not None:
         identity["domain_comparison"] = {
             "baseline": "e387_domain_baseline", "enlarged": "e387_domain",
@@ -364,31 +426,42 @@ def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict,
             "direct_campaign_domain_absolute": MESH_TOLERANCES,
             "direct_campaign_domain_required": True,
         }
-    signature = _signature(identity)
-    root.mkdir(parents=True, exist_ok=True)
-    plan_path = root / "study_plan.json"
-    if plan_path.exists():
-        saved = json.loads(plan_path.read_text())
-        if saved.get("schema_version") != SOURCE_IDENTITY_SCHEMA_VERSION:
-            raise ValueError("Unsupported validation plan schema; use a new validation root and revalidate")
-        if saved["study_signature"] != signature:
-            raise ValueError("Validation inputs, source or criteria changed; use a new validation root")
-    elif any((root / study["name"]).exists() for study in studies):
-        raise ValueError("Unowned study directories exist without a validation plan; use a fresh root")
-    inputs = root / "inputs"
-    inputs.mkdir(exist_ok=True)
-    for name, digest in reference_hashes.items():
-        target = inputs / name
-        if target.exists() and sha256_file(target) != digest:
-            raise ValueError(f"Saved reference changed: {target}")
-        if not target.exists():
-            shutil.copyfile(reference_directory / name, target)
-    plan = dict(identity, study_signature=signature, reference_rows=reference,
+    if settings["coarse_min_radial_cells"] is not None:
+        coarse = next(study for study in studies if study["name"] == "e387_coarse")
+        _, policy = _scaled_counts(base["mesh"], coarse, settings)
+        identity["grid_refinement_policy"] = policy
+    return dict(identity, study_signature=_signature(identity), reference_rows=reference,
                 limitations=LIMITATIONS, atmosphere={"pressure_Pa": 101325., "temperature_K": 288.15,
                 "chord_m": 0.3048}, first_cell_sizing_reynolds=settings["first_cell_sizing_reynolds"],
                 campaign_mesh=base["mesh"], campaign_solver=base["solver"],
                 mesh_timeout_seconds=900, case_timeout_seconds=settings["case_timeout_seconds"],
                 max_iterations=settings["max_iterations"])
+
+
+def prepare_validation(config_path: str | Path, root: str | Path) -> tuple[dict, list[dict]]:
+    """Save the predeclared plan and render cases, without executing OpenFOAM."""
+    config_path, root = Path(config_path).resolve(), Path(root).resolve()
+    base = load_config(config_path)
+    plan = _validation_plan(config_path, base)
+    signature, studies = plan["study_signature"], plan["studies"]
+    root.mkdir(parents=True, exist_ok=True)
+    plan_path = root / "study_plan.json"
+    if plan_path.exists():
+        saved = json.loads(plan_path.read_text())
+        if saved.get("schema_version") != plan["schema_version"]:
+            raise ValueError("Unsupported validation plan schema; use a new validation root and revalidate")
+        if saved != plan:
+            raise ValueError("Validation inputs, source or criteria changed; use a new validation root")
+    elif any((root / study["name"]).exists() for study in studies):
+        raise ValueError("Unowned study directories exist without a validation plan; use a fresh root")
+    inputs = root / "inputs"
+    inputs.mkdir(exist_ok=True)
+    for name, digest in plan["reference_sha256"].items():
+        target = inputs / name
+        if target.exists() and sha256_file(target) != digest:
+            raise ValueError(f"Saved reference changed: {target}")
+        if not target.exists():
+            shutil.copyfile(REFERENCE_DIRECTORY / name, target)
     _write_json(plan_path, plan)
     descriptors = []
     for study in studies:
@@ -444,35 +517,118 @@ def _verify_npz(path: Path, family: str, turbulence_model: str) -> dict:
         for key, expected in _fidelity(family, turbulence_model).items():
             if key not in sample or sample[key].shape != () or str(sample[key].item()) != expected:
                 raise ValueError(f"Validation sample has incompatible {key}; expected {expected}")
-        if not bool(sample["qc_passed"].item()) or str(sample["flow_convention"].item()) != FLOW_CONVENTION:
+        if (sample["qc_passed"].shape != () or sample["qc_passed"].dtype.kind != "b"
+                or sample["qc_passed"].item() is not True or sample["flow_convention"].shape != ()
+                or sample["flow_convention"].item() != FLOW_CONVENTION):
             raise ValueError("Extracted validation sample lacks accepted QC/current flow convention")
         for name in sample.files:
             if np.issubdtype(sample[name].dtype, np.number) and not np.isfinite(sample[name]).all():
                 raise ValueError(f"Nonfinite validation sample field {name}")
         values = sample["coefficients"].tolist()
-        if len(values) != 3:
+        if sample["coefficients"].shape != (3,) or sample["coefficients"].dtype.kind != "f":
             raise ValueError("Validation sample must contain Cl, Cd and Cm")
     return dict(zip(("cl", "cd", "cm"), values))
+
+
+def _evidence_hashes(descriptor: dict) -> dict[str, str]:
+    paths = project_paths(descriptor["config"])
+    case = Path(descriptor["case_dir"])
+    target = paths["results"] / f"{case.name}.npz"
+    mesh = paths["meshes"] / descriptor["airfoil_id"]
+    airfoil = paths["airfoils"] / descriptor["airfoil_id"]
+    evidence = [target, target.with_suffix(".json"), case / "qc.json", case / "case.json",
+                case / "Allrun", paths["root"] / "workflow_config.yaml",
+                paths["root"] / "configuration_signature.json", paths["root"] / "rendered_inputs_sha256.json",
+                mesh / "mesh_parameters.json", mesh / "log.checkMesh", mesh / "Allmesh",
+                airfoil / "metadata.json", airfoil / "geometry.npz"]
+    for directory in (case / "0", case / "constant", case / "system", mesh / "system"):
+        evidence.extend(path for path in directory.iterdir() if path.is_file())
+    evidence.extend(path for path in case.glob("log.*") if path.is_file())
+    for function in ("forceCoeffs", "yPlus"):
+        evidence.extend((case / "postProcessing" / function).glob("*/*.dat"))
+    return {str(path.relative_to(paths["root"])): sha256_file(path) for path in evidence}
+
+
+def _saved_study(descriptor: dict) -> dict | None:
+    """Validate all identities and use the serialized coefficients for comparisons."""
+    config = descriptor["config"]
+    paths = project_paths(config)
+    result_path = paths["root"] / "study_result.json"
+    if not result_path.exists():
+        return None
+    result = json.loads(result_path.read_text())
+    identity = {"name": descriptor["study"]["name"], "study_signature": descriptor["study_signature"],
+                "configuration_sha256": descriptor["configuration_sha256"]}
+    for key, expected in identity.items():
+        if result.get(key) != expected:
+            raise ValueError(f"Stored study result has a different {key}")
+    if result.get("status") in {"stopped", "failed"}:
+        return result
+    if result.get("status") != "accepted":
+        raise ValueError("Stored study result has unknown status")
+    case = Path(descriptor["case_dir"])
+    target = paths["results"] / f"{case.name}.npz"
+    if result.get("result_path") != str(target):
+        raise ValueError("Stored study result path differs from the prescribed case")
+    family, model = config["solver"]["family"], config["solver"]["turbulence_model"]
+    coefficients = _verify_npz(target, family, model)
+    if result.get("coefficients") != coefficients:
+        raise ValueError("Stored study coefficients disagree with verified sample")
+    if not result.get("artifact_sha256") or result["artifact_sha256"] != _evidence_hashes(descriptor):
+        raise ValueError("Stored validation artifact changed or missing from evidence")
+    mesh = paths["meshes"] / descriptor["airfoil_id"]
+    parameters = json.loads((mesh / "mesh_parameters.json").read_text())
+    if (parameters.get("check_mesh_accepted") is not True or parameters != result.get("mesh_parameters")
+            or parameters.get("poly_mesh_sha256") != _mesh_files(mesh)
+            or (case / "constant/polyMesh").resolve() != (mesh / "constant/polyMesh").resolve()):
+        raise ValueError("Stored validation mesh evidence changed")
+    extraction = json.loads(target.with_suffix(".json").read_text())
+    qc = json.loads((case / "qc.json").read_text())
+    row = json.loads((case / "case.json").read_text())
+    verify_file(target, dict(row, **coefficients, result_sha256=extraction["result_sha256"]),
+                _fidelity(family, model))
+    if (qc != result.get("qc") or qc.get("passed") is not True or extraction != result.get("extraction")
+            or extraction.get("qc_passed") is not True or extraction.get("case_id") != case.name
+            or extraction.get("airfoil_id") != descriptor["airfoil_id"]
+            or extraction.get("result_sha256") != sha256_file(target)
+            or extraction.get("result_path") != str(target)
+            or result.get("fidelity") != _fidelity(family, model)
+            or any(extraction.get(key) != value for key, value in _fidelity(family, model).items())
+            or any(float(np.float32(extraction["reference_coefficients"][key])) != value
+                   for key, value in coefficients.items())):
+        raise ValueError("Stored validation QC or extraction differs from verified sample")
+    return dict(result, coefficients=coefficients)
+
+
+def _screen_meshes(descriptors: list[dict], stopped: Callable[[], bool]) -> dict:
+    """All grids must pass the actual mesh policy before a single solver starts."""
+    screen = {}
+    for descriptor in descriptors:
+        if stopped():
+            break
+        name = descriptor["study"]["name"]
+        try:
+            case = Path(descriptor["case_dir"])
+            if case_lock_live(case / ".running"):
+                raise RuntimeError(f"A solver still owns {case}")
+            mesh, = build_meshes(descriptor["config"], execute=True, timeout_seconds=900,
+                                 airfoil_ids={descriptor["airfoil_id"]}, stopped=stopped)
+            parameters = json.loads((mesh / "mesh_parameters.json").read_text())
+            if parameters.get("check_mesh_accepted") is not True:
+                raise RuntimeError("Missing mesh approval")
+            screen[name] = {"status": "passed", "metrics": parameters["check_mesh"]}
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            screen[name] = {"status": "stopped" if stopped() else "failed", "error": repr(error)}
+    return screen
 
 
 def _execute_study(descriptor: dict, stopped: Callable[[], bool]) -> dict:
     study, config = descriptor["study"], descriptor["config"]
     paths = ensure_project_dirs(config)
     result_path = paths["root"] / "study_result.json"
-    if result_path.exists():
-        result = json.loads(result_path.read_text())
-        if result["study_signature"] != descriptor["study_signature"]:
-            raise ValueError("Stored study result has a different configuration signature")
-        if result.get("status") == "accepted":
-            for name, digest in result["artifact_sha256"].items():
-                if sha256_file(paths["root"] / name) != digest:
-                    raise ValueError(f"Stored validation artifact changed: {name}")
-            _verify_npz(Path(result["result_path"]), config["solver"]["family"], config["solver"]["turbulence_model"])
-            return result
-        # A stopped/incomplete run can resume under identical inputs. A
-        # completed numerical failure is retained, not repeatedly resampled.
-        if result.get("status") == "failed":
-            return result
+    previous = _saved_study(descriptor)
+    if previous and previous["status"] in {"accepted", "failed"}:
+        return previous
     result = {"name": study["name"], "study_signature": descriptor["study_signature"],
               "configuration_sha256": descriptor["configuration_sha256"], "status": "stopped"}
     case = Path(descriptor["case_dir"])
@@ -481,9 +637,6 @@ def _execute_study(descriptor: dict, stopped: Callable[[], bool]) -> dict:
             return result
         if case_lock_live(case / ".running"):
             raise RuntimeError(f"A solver still owns {case}")
-        build_meshes(config, execute=True, timeout_seconds=900)
-        if stopped():
-            return result
         outcome = _run_one(str(case), config, force=False)
         result["qc"] = outcome["qc"]
         if outcome["qc"].get("passed") is not True:
@@ -499,17 +652,11 @@ def _execute_study(descriptor: dict, stopped: Callable[[], bool]) -> dict:
         if extraction.get("qc_passed") is not True:
             raise ValueError("Validation extraction did not accept current QC")
         mesh = paths["meshes"] / descriptor["airfoil_id"]
-        evidence = [target, target.with_suffix(".json"), case / "qc.json", case / "case.json",
-                    paths["root"] / "workflow_config.yaml", mesh / "mesh_parameters.json",
-                    paths["airfoils"] / descriptor["airfoil_id"] / "metadata.json",
-                    paths["airfoils"] / descriptor["airfoil_id"] / "geometry.npz"]
-        evidence.extend(path for directory in (case / "0", case / "system") for path in directory.iterdir() if path.is_file())
-        evidence.extend(path for path in case.glob("log.*") if path.is_file())
         result.update(status="accepted", coefficients=coefficients, extraction=extraction,
                       fidelity=_fidelity(config["solver"]["family"], config["solver"]["turbulence_model"]),
                       result_path=str(target), mesh_parameters=json.loads((mesh / "mesh_parameters.json").read_text()),
                       geometry_source=str(paths["airfoils"] / descriptor["airfoil_id"]),
-                      artifact_sha256={str(path.relative_to(paths["root"])): sha256_file(path) for path in evidence})
+                      artifact_sha256=_evidence_hashes(descriptor))
     except Exception as error:  # noqa: BLE001 - retain every failed study; never admit it to the gate
         result.update(status="stopped" if stopped() else "failed", error=repr(error))
     finally:
@@ -568,15 +715,62 @@ def assess_results(plan: dict, results: dict[str, dict]) -> dict:
             "results": results}
     if domain_pair is not None:
         report["domain_comparison"] = domain_pair
+    if "effective_validation_caps" in plan:
+        report["effective_validation_caps"] = plan["effective_validation_caps"]
+    if "grid_refinement_policy" in plan:
+        report["grid_refinement_policy"] = plan["grid_refinement_policy"]
     return report
 
 
-def run_validation(config_path: str, root: str = "work/uav_validation_c1m", jobs: int = 2,
+def verify_validation_gate(config_path: str | Path, gate_path: Path, gate: dict) -> None:
+    """Rebuild the decision from the prescribed studies without publishing or running anything."""
+    root = gate_path.resolve().parent
+    base = load_config(config_path)
+    plan = _validation_plan(Path(config_path).resolve(), base)
+    if gate.get("status") != "passed" or gate.get("study_signature") != plan["study_signature"]:
+        raise RuntimeError("Validation gate lacks a matching completed study plan")
+    if json.loads((root / "study_plan.json").read_text()) != plan:
+        raise RuntimeError("Saved validation plan differs from current inputs")
+    results = {}
+    for study in plan["studies"]:
+        config = study_config(base, root, study, root / "inputs")
+        paths = project_paths(config)
+        airfoils = list(paths["airfoils"].glob("*/metadata.json"))
+        if len(airfoils) != 1:
+            raise RuntimeError(f"Missing or ambiguous validation geometry for {study['name']}")
+        metadata = json.loads(airfoils[0].read_text())
+        row = prescribed_row(config, study, metadata, airfoils[0].parent)
+        case = paths["cases"] / row["case_id"]
+        stored = json.loads((case / "case.json").read_text())
+        if any(stored.get(key) != value for key, value in row.items()):
+            raise RuntimeError(f"Validation case differs from prescribed state: {case}")
+        descriptor = {"study": study, "config": config, "case_dir": str(case),
+                      "airfoil_id": row["airfoil_id"], "study_signature": plan["study_signature"],
+                      "configuration_sha256": _signature(config)}
+        result = _saved_study(descriptor)
+        if not result or result["status"] != "accepted":
+            raise RuntimeError(f"Required validation evidence missing for {study['name']}")
+        results[study["name"]] = result
+    verified = assess_results(plan, results)
+    if not verified["pilot_accepted"] or gate != dict(verified, status="passed"):
+        raise RuntimeError("Validation gate disagrees with verified study results")
+
+
+def configured_validation_root(config_path: str | Path) -> Path:
+    """Use the gate's directory for standalone validation and the integrated pipeline."""
+    cfg = load_config(config_path)
+    gate = cfg.get("campaign", {}).get("validation_gate")
+    if not gate or Path(gate).name != "validation_gate.json":
+        raise ValueError("Set campaign.validation_gate to a validation_gate.json path or supply a root")
+    return Path(gate).resolve().parent
+
+
+def run_validation(config_path: str, root: str | Path | None = None, jobs: int = 2,
                    prepare_only: bool = False, stopped: Callable[[], bool] | None = None) -> dict:
     """Standalone runs stop on SIGTERM/SIGINT; an embedding driver passes `stopped` instead."""
     if jobs not in (1, 2, 3):
         raise ValueError("Validation jobs must be 1, 2 or 3")
-    root_path = Path(root).resolve()
+    root_path = configured_validation_root(config_path) if root is None else Path(root).resolve()
     root_path.mkdir(parents=True, exist_ok=True)
     with (root_path / ".validation.lock").open("a+") as lock:
         try:
@@ -586,11 +780,15 @@ def run_validation(config_path: str, root: str = "work/uav_validation_c1m", jobs
         plan, descriptors = prepare_validation(config_path, root_path)
         initial_gate = assess_results(plan, {})
         initial_gate["status"] = "prepared" if prepare_only else "running"
-        _write_json(root_path / "validation_gate.json", initial_gate)
+        gate_path = root_path / "validation_gate.json"
         if prepare_only:
+            # A dictionary preview cannot make a decision about an existing CFD run.
+            if not gate_path.exists():
+                _write_json(gate_path, initial_gate)
             return initial_gate
         if os.environ.get("WM_PROJECT_VERSION") != "v2512":
             raise RuntimeError("Source scripts/environment.sh before running validation")
+        _write_json(gate_path, initial_gate)
         signalled = False
 
         def is_stopped() -> bool:
@@ -606,6 +804,18 @@ def run_validation(config_path: str, root: str = "work/uav_validation_c1m", jobs
         iterator = iter(descriptors)
         exhausted = False
         try:
+            estimates = validation_mesh_estimates(load_config(config_path))
+            screen = _screen_meshes(descriptors, is_stopped)
+            _write_json(root_path / "mesh_screen.json", {"estimated_wake_aspect_ratios": estimates,
+                                                           "studies": screen})
+            if (is_stopped() or len(screen) != len(descriptors)
+                    or any(row["status"] != "passed" for row in screen.values())):
+                report = assess_results(plan, {})
+                report.update(status="stopped" if is_stopped() else "failed", mesh_screen=screen,
+                              pilot_accepted=False)
+                _write_json(root_path / "study_report.json", report)
+                _write_json(root_path / "validation_gate.json", report)
+                return report
             with ThreadPoolExecutor(max_workers=jobs) as executor:
                 while active or not exhausted:
                     sessions = {value for value in sessions if _session_members(value)} | _owned_sessions()
